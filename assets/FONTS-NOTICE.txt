@@ -1,0 +1,1 @@
+assets/Inter-*.ttf are Inter 4.1 (SIL OFL 1.1, see Inter-LICENSE.txt), modified only by removing the Private Use Area (U+E000–U+F8FF) so Phosphor icon glyphs resolve correctly.

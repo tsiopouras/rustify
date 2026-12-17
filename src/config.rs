@@ -1,0 +1,337 @@
+//! Persistent application preferences (JSON in the platform config directory).
+
+use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
+
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum ThemeId {
+    #[default]
+    Ember,
+    Midnight,
+    Obsidian,
+    Graphite,
+    Dusk,
+    Oled,
+}
+
+impl ThemeId {
+    pub const ALL: [ThemeId; 6] = [
+        ThemeId::Ember,
+        ThemeId::Midnight,
+        ThemeId::Obsidian,
+        ThemeId::Graphite,
+        ThemeId::Dusk,
+        ThemeId::Oled,
+    ];
+    pub fn name(self) -> &'static str {
+        match self {
+            ThemeId::Ember => "Ember",
+            ThemeId::Midnight => "Midnight",
+            ThemeId::Obsidian => "Obsidian",
+            ThemeId::Graphite => "Graphite",
+            ThemeId::Dusk => "Dusk",
+            ThemeId::Oled => "True Black",
+        }
+    }
+    pub fn blurb(self) -> &'static str {
+        match self {
+            ThemeId::Ember => "Signature warm dark",
+            ThemeId::Midnight => "Deep blue night",
+            ThemeId::Obsidian => "Neutral and calm",
+            ThemeId::Graphite => "Softer, lifted greys",
+            ThemeId::Dusk => "Violet twilight",
+            ThemeId::Oled => "Pure black for OLED",
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum AccentId {
+    #[default]
+    Ember,
+    Sunset,
+    Crimson,
+    Amber,
+    Rose,
+    Violet,
+    Ocean,
+    Mint,
+}
+
+impl AccentId {
+    pub const ALL: [AccentId; 8] = [
+        AccentId::Ember,
+        AccentId::Sunset,
+        AccentId::Crimson,
+        AccentId::Amber,
+        AccentId::Rose,
+        AccentId::Violet,
+        AccentId::Ocean,
+        AccentId::Mint,
+    ];
+    pub fn name(self) -> &'static str {
+        match self {
+            AccentId::Ember => "Ember",
+            AccentId::Sunset => "Sunset",
+            AccentId::Crimson => "Crimson",
+            AccentId::Amber => "Amber",
+            AccentId::Rose => "Rose",
+            AccentId::Violet => "Violet",
+            AccentId::Ocean => "Ocean",
+            AccentId::Mint => "Mint",
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Density {
+    Compact,
+    #[default]
+    Comfortable,
+    Spacious,
+}
+
+impl Density {
+    pub fn factor(self) -> f32 {
+        match self {
+            Density::Compact => 0.84,
+            Density::Comfortable => 1.0,
+            Density::Spacious => 1.16,
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum ArtCorners {
+    Sharp,
+    #[default]
+    Soft,
+    Round,
+}
+
+impl ArtCorners {
+    pub fn radius(self, size: f32) -> u8 {
+        let r = match self {
+            ArtCorners::Sharp => 2.0,
+            ArtCorners::Soft => (size * 0.04).clamp(4.0, 8.0),
+            ArtCorners::Round => (size * 0.09).clamp(6.0, 18.0),
+        };
+        r as u8
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum LibraryView {
+    #[default]
+    Grid,
+    List,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum LibrarySort {
+    #[default]
+    Spotify,
+    Alphabetical,
+    Creator,
+    RecentlyAdded,
+}
+
+impl LibrarySort {
+    pub const ALL: [LibrarySort; 4] = [
+        LibrarySort::Spotify,
+        LibrarySort::RecentlyAdded,
+        LibrarySort::Alphabetical,
+        LibrarySort::Creator,
+    ];
+    pub fn name(self) -> &'static str {
+        match self {
+            LibrarySort::Spotify => "Custom order",
+            LibrarySort::Alphabetical => "Alphabetical",
+            LibrarySort::Creator => "Creator",
+            LibrarySort::RecentlyAdded => "Recently added",
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(default)]
+pub struct ShieldSettings {
+    /// Only allow hosts Rustify needs (Spotify API, Spotify artwork CDNs, lyrics).
+    pub strict: bool,
+    /// Block the built-in list of advertising and tracking domains.
+    pub block_ads_trackers: bool,
+    /// Load album/playlist artwork from Spotify's image CDN.
+    pub load_artwork: bool,
+    /// Extra domains the user wants blocked.
+    pub custom_blocklist: Vec<String>,
+    /// Send no identifying User-Agent details to third parties (lyrics provider).
+    pub minimal_user_agent: bool,
+}
+
+impl Default for ShieldSettings {
+    fn default() -> Self {
+        Self {
+            strict: true,
+            block_ads_trackers: true,
+            load_artwork: true,
+            custom_blocklist: Vec::new(),
+            minimal_user_agent: true,
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(default)]
+pub struct Settings {
+    pub client_id: String,
+    pub onboarding_done: bool,
+
+    // Appearance
+    pub theme: ThemeId,
+    pub accent: AccentId,
+    pub density: Density,
+    pub art_corners: ArtCorners,
+    pub ui_scale: f32,
+    pub animations: bool,
+    pub dynamic_colors: bool,
+    pub ambient_backdrop: bool,
+    pub show_now_playing_panel: bool,
+    pub sidebar_width: f32,
+
+    // Library
+    pub library_view: LibraryView,
+    pub library_sort: LibrarySort,
+    pub pinned: Vec<String>,
+    pub recent_searches: Vec<String>,
+
+    // Playback
+    pub media_keys: bool,
+    pub seek_step_secs: u32,
+    pub volume_step: u32,
+    pub preferred_device: Option<String>,
+
+    // Lyrics
+    pub lyrics_enabled: bool,
+    pub lyrics_scale: f32,
+    pub lyrics_centered: bool,
+    pub lyrics_offset_ms: i64,
+
+    pub shield: ShieldSettings,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            client_id: String::new(),
+            onboarding_done: false,
+            theme: ThemeId::Ember,
+            accent: AccentId::Ember,
+            density: Density::Comfortable,
+            art_corners: ArtCorners::Soft,
+            ui_scale: 1.0,
+            animations: true,
+            dynamic_colors: true,
+            ambient_backdrop: true,
+            show_now_playing_panel: true,
+            sidebar_width: 280.0,
+            library_view: LibraryView::Grid,
+            library_sort: LibrarySort::Spotify,
+            pinned: Vec::new(),
+            recent_searches: Vec::new(),
+            media_keys: true,
+            seek_step_secs: 10,
+            volume_step: 5,
+            preferred_device: None,
+            lyrics_enabled: true,
+            lyrics_scale: 1.0,
+            lyrics_centered: false,
+            lyrics_offset_ms: 0,
+            shield: ShieldSettings::default(),
+        }
+    }
+}
+
+pub fn config_dir() -> PathBuf {
+    let dir = dirs::config_dir()
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join("Rustify");
+    let _ = std::fs::create_dir_all(&dir);
+    dir
+}
+
+pub fn cache_dir() -> PathBuf {
+    let dir = dirs::cache_dir()
+        .unwrap_or_else(std::env::temp_dir)
+        .join("Rustify");
+    let _ = std::fs::create_dir_all(&dir);
+    dir
+}
+
+impl Settings {
+    fn path() -> PathBuf {
+        config_dir().join("settings.json")
+    }
+
+    pub fn load() -> Self {
+        match std::fs::read_to_string(Self::path()) {
+            Ok(text) => serde_json::from_str::<Settings>(&text)
+                .map(|s| s.sanitized())
+                .unwrap_or_default(),
+            Err(_) => Settings::default(),
+        }
+    }
+
+    fn sanitized(mut self) -> Self {
+        self.ui_scale = self.ui_scale.clamp(0.75, 1.6);
+        self.lyrics_scale = self.lyrics_scale.clamp(0.7, 1.8);
+        self.sidebar_width = self.sidebar_width.clamp(220.0, 420.0);
+        self.seek_step_secs = self.seek_step_secs.clamp(5, 60);
+        self.volume_step = self.volume_step.clamp(1, 20);
+        self.recent_searches.truncate(12);
+        self
+    }
+
+    /// Writes atomically (temp file + rename) so a crash never leaves a half-written file.
+    pub fn save(&self) -> std::io::Result<()> {
+        let path = Self::path();
+        let tmp = path.with_extension("json.tmp");
+        std::fs::write(&tmp, serde_json::to_vec_pretty(self).unwrap_or_default())?;
+        std::fs::rename(tmp, path)
+    }
+
+    pub fn push_recent_search(&mut self, q: &str) {
+        let q = q.trim();
+        if q.is_empty() {
+            return;
+        }
+        self.recent_searches.retain(|s| !s.eq_ignore_ascii_case(q));
+        self.recent_searches.insert(0, q.to_string());
+        self.recent_searches.truncate(12);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn old_or_partial_settings_files_still_load() {
+        let s: Settings = serde_json::from_str(r#"{"client_id":"abc","ui_scale":9.0}"#).unwrap();
+        let s = s.sanitized();
+        assert_eq!(s.client_id, "abc");
+        assert_eq!(s.ui_scale, 1.6);
+        assert!(s.shield.strict);
+    }
+
+    #[test]
+    fn recent_searches_dedupe_and_cap() {
+        let mut s = Settings::default();
+        for i in 0..20 {
+            s.push_recent_search(&format!("q{i}"));
+        }
+        s.push_recent_search("Q5");
+        assert_eq!(s.recent_searches.len(), 12);
+        assert_eq!(s.recent_searches[0], "Q5");
+        assert_eq!(s.recent_searches.iter().filter(|q| q.eq_ignore_ascii_case("q5")).count(), 1);
+    }
+}

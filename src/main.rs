@@ -1,0 +1,40 @@
+//! Rustify — a premium, Spotify-connected desktop music player.
+//! Created by Trampis, gvnx and Claude.
+
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod api;
+mod app;
+mod auth;
+mod config;
+mod data;
+mod lyrics;
+mod net;
+mod player;
+mod theme;
+mod ui;
+
+use eframe::egui;
+
+fn icon() -> egui::IconData {
+    let img = image::load_from_memory(include_bytes!("../assets/icon.png"))
+        .expect("bundled icon is a valid PNG")
+        .to_rgba8();
+    let (width, height) = img.dimensions();
+    egui::IconData { rgba: img.into_raw(), width, height }
+}
+
+fn main() -> eframe::Result {
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_title("Rustify")
+            .with_app_id("rustify")
+            .with_inner_size([1320.0, 840.0])
+            .with_min_inner_size([940.0, 600.0])
+            .with_icon(icon()),
+        persist_window: true,
+        centered: true,
+        ..Default::default()
+    };
+    eframe::run_native("Rustify", options, Box::new(|cc| Ok(Box::new(app::App::new(cc)))))
+}

@@ -1,0 +1,553 @@
+//! Settings, the Shield dashboard and About.
+
+use super::widgets::*;
+use crate::app::*;
+use crate::auth;
+use crate::config::*;
+use crate::data::spawn;
+use crate::net::{self, HostKind, AD_TRACKER_DOMAINS};
+use crate::theme::{self, with_alpha, Palette};
+use eframe::egui::{self, Align, Align2, CursorIcon, Frame, Layout, Margin, Pos2, Rect, RichText, Sense, Ui, Vec2};
+use egui_phosphor::regular as icon;
+
+fn page_title(ui: &mut Ui, pal: &Palette, title: &str, sub: &str) {
+    ui.add_space(6.0);
+    ui.label(RichText::new(title).font(theme::black(32.0)).color(pal.text));
+    if !sub.is_empty() {
+        ui.label(RichText::new(sub).color(pal.text_dim));
+    }
+    ui.add_space(10.0);
+}
+
+fn section(ui: &mut Ui, pal: &Palette, glyph: &str, title: &str, body: impl FnOnce(&mut Ui)) {
+    ui.add_space(14.0);
+    Frame::new().fill(pal.surface).corner_radius(12).inner_margin(Margin::same(20)).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(glyph).size(20.0).color(pal.accent_mid()));
+            ui.label(RichText::new(title).font(theme::bold(18.0)).color(pal.text));
+        });
+        ui.add_space(10.0);
+        body(ui);
+    });
+}
+
+/// A labelled row with a control on the right.
+fn row(ui: &mut Ui, pal: &Palette, title: &str, desc: &str, control: impl FnOnce(&mut Ui)) {
+    ui.horizontal(|ui| {
+        ui.vertical(|ui| {
+            ui.set_max_width((ui.available_width() - 260.0).max(200.0));
+            ui.label(RichText::new(title).font(theme::semibold(14.0)).color(pal.text));
+            if !desc.is_empty() {
+                ui.add(egui::Label::new(RichText::new(desc).size(12.5).color(pal.text_dim)).wrap());
+            }
+        });
+        ui.with_layout(Layout::right_to_left(Align::Center), control);
+    });
+    ui.add_space(10.0);
+}
+
+fn switch_row(ui: &mut Ui, pal: &Palette, title: &str, desc: &str, value: &mut bool) -> bool {
+    let mut changed = false;
+    row(ui, pal, title, desc, |ui| changed = switch(ui, pal, value));
+    changed
+}
+
+fn segmented<T: PartialEq + Copy>(ui: &mut Ui, pal: &Palette, value: &mut T, options: &[(T, &str)]) -> bool {
+    let mut changed = false;
+    for (v, label) in options.iter().rev() {
+        if chip(ui, pal, label, *value == *v).clicked() && *value != *v {
+            *value = *v;
+            changed = true;
+        }
+    }
+    changed
+}
+
+pub fn settings(app: &mut App, ui: &mut Ui) {
+    let pal = app.pal;
+    app.page_tint = Some(pal.surface_hover);
+    page_title(ui, &pal, "Settings", "Every option here changes how Rustify behaves, right away.");
+
+    // Account
+    section(ui, &pal, icon::USER_CIRCLE, "Spotify account", |ui| {
+        let name = app.me().map(|m| m.name().to_string()).unwrap_or_else(|| "Loading…".into());
+        let img = app.me().and_then(|m| crate::api::pick_image(&m.images, 64).map(str::to_owned));
+        ui.horizontal(|ui| {
+            let (rect, _) = ui.allocate_exact_size(Vec2::splat(56.0), Sense::hover());
+            if img.is_some() {
+                paint_art(app, ui, rect, img.as_deref(), 28, icon::USER);
+            } else {
+                theme::gradient_circle(ui.painter(), rect.center(), 28.0, pal.accent, pal.accent2);
+                ui.painter().text(rect.center(), Align2::CENTER_CENTER, name.chars().next().unwrap_or('?').to_uppercase().to_string(), theme::bold(22.0), pal.on_accent);
+            }
+            ui.add_space(10.0);
+            ui.vertical(|ui| {
+                ui.add_space(6.0);
+                ui.label(RichText::new(&name).font(theme::bold(17.0)).color(pal.text));
+                ui.label(RichText::new(if cfg!(windows) { "Signed in with Spotify • session kept in Windows Credential Manager" } else { "Signed in with Spotify • session kept in a private file" }).size(12.5).color(pal.text_dim));
+            });
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if pill(ui, &pal, "Log out", false).clicked() {
+                    app.act(Action::SignOut);
+                }
+                if let Some(me) = app.me() {
+                    let uri = me.uri.clone();
+                    if pill(ui, &pal, "View profile", false).clicked() {
+                        app.act(Action::OpenExternal(crate::api::web_link(&uri)));
+                    }
+                }
+            });
+        });
+        ui.add_space(10.0);
+        row(ui, &pal, "Client ID", "Your Spotify developer app. Change it by logging out and connecting again.", |ui| {
+            let id = &app.s.client_id;
+            let masked = if id.len() > 8 { format!("{}…{}", &id[..4], &id[id.len() - 4..]) } else { id.clone() };
+            ui.label(RichText::new(masked).monospace().color(pal.text_dim));
+        });
+        row(ui, &pal, "Spotify requirements", "Playback control needs Spotify Premium. Development-mode apps also need the app owner to have Premium and allow up to 5 listed users.", |ui| {
+            if link_label(ui, &pal, "Developer dashboard", theme::semibold(13.0), pal.accent_mid()).clicked() {
+                app.act(Action::OpenExternal("https://developer.spotify.com/dashboard".into()));
+            }
+        });
+    });
+
+    // Appearance
+    section(ui, &pal, icon::PALETTE, "Appearance", |ui| {
+        ui.label(RichText::new("Theme").font(theme::semibold(14.0)).color(pal.text));
+        ui.add_space(6.0);
+        grid(ui, ThemeId::ALL.len(), 150.0, |ui, i, w| {
+            let t = ThemeId::ALL[i];
+            let tp = Palette::new(t, app.s.accent);
+            let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 92.0), Sense::click());
+            let sel = app.s.theme == t;
+            let hover = anim(ui, resp.id.with("h"), resp.hovered());
+            let p = ui.painter();
+            p.rect_filled(rect, 10, tp.bg);
+            let side = Rect::from_min_size(rect.min, Vec2::new(rect.width() * 0.28, rect.height()));
+            p.rect_filled(side, egui::CornerRadius { nw: 10, sw: 10, ne: 0, se: 0 }, tp.sidebar);
+            p.rect_filled(Rect::from_min_size(rect.min + Vec2::new(rect.width() * 0.36, 14.0), Vec2::new(rect.width() * 0.5, 10.0)), 3, tp.surface_hover);
+            p.circle_filled(Pos2::new(rect.right() - 24.0, rect.top() + 22.0), 8.0, tp.accent);
+            p.text(Pos2::new(rect.left() + rect.width() * 0.36, rect.bottom() - 34.0), Align2::LEFT_TOP, t.name(), theme::bold(13.0), tp.text);
+            p.text(Pos2::new(rect.left() + rect.width() * 0.36, rect.bottom() - 17.0), Align2::LEFT_TOP, t.blurb(), theme::regular(10.5), tp.text_dim);
+            let stroke = if sel { egui::Stroke::new(2.0, pal.accent_mid()) } else { egui::Stroke::new(1.0, theme::lerp_color(pal.border, pal.text_dim, hover)) };
+            p.rect_stroke(rect, 10, stroke, egui::StrokeKind::Inside);
+            if resp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
+                app.s.theme = t;
+                app.dirty = true;
+            }
+        });
+        ui.add_space(12.0);
+        ui.label(RichText::new("Accent colour").font(theme::semibold(14.0)).color(pal.text));
+        ui.add_space(6.0);
+        ui.horizontal_wrapped(|ui| {
+            for a in AccentId::ALL {
+                let ap = Palette::new(app.s.theme, a);
+                let (rect, resp) = ui.allocate_exact_size(Vec2::splat(40.0), Sense::click());
+                let hover = anim(ui, resp.id.with("h"), resp.hovered());
+                theme::gradient_circle(ui.painter(), rect.center(), 15.0 + 2.0 * hover, ap.accent, ap.accent2);
+                if app.s.accent == a {
+                    ui.painter().circle_stroke(rect.center(), 19.0, egui::Stroke::new(2.0, pal.text));
+                }
+                if resp.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(a.name()).clicked() {
+                    app.s.accent = a;
+                    app.dirty = true;
+                }
+            }
+        });
+        ui.add_space(14.0);
+        let mut d = app.s.density;
+        row(ui, &pal, "Interface density", "Row heights and spacing in lists.", |ui| {
+            if segmented(ui, &pal, &mut d, &[(Density::Compact, "Compact"), (Density::Comfortable, "Comfortable"), (Density::Spacious, "Spacious")]) {
+                app.dirty = true;
+            }
+        });
+        app.s.density = d;
+        let mut c = app.s.art_corners;
+        row(ui, &pal, "Artwork corners", "How album and playlist covers are framed.", |ui| {
+            if segmented(ui, &pal, &mut c, &[(ArtCorners::Sharp, "Sharp"), (ArtCorners::Soft, "Soft"), (ArtCorners::Round, "Round")]) {
+                app.dirty = true;
+            }
+        });
+        app.s.art_corners = c;
+        let mut scale = app.s.ui_scale;
+        row(ui, &pal, "Interface size", "Also Ctrl + / Ctrl − / Ctrl 0.", |ui| {
+            if ui.add(egui::Slider::new(&mut scale, 0.75..=1.6).step_by(0.05).custom_formatter(|v, _| format!("{:.0}%", v * 100.0))).drag_stopped() {
+                app.dirty = true;
+            }
+        });
+        if (scale - app.s.ui_scale).abs() > 0.001 && !ui.input(|i| i.pointer.any_down()) {
+            app.s.ui_scale = scale;
+            app.dirty = true;
+        }
+        let mut v = app.s.animations;
+        if switch_row(ui, &pal, "Animations", "Page transitions, hover motion and smooth scrolling. Turn off to reduce motion.", &mut v) {
+            app.s.animations = v;
+            app.dirty = true;
+        }
+        let mut v = app.s.dynamic_colors;
+        if switch_row(ui, &pal, "Colours from artwork", "Tint headers and the player with the colours of the current cover.", &mut v) {
+            app.s.dynamic_colors = v;
+            app.dirty = true;
+        }
+        let mut v = app.s.ambient_backdrop;
+        if switch_row(ui, &pal, "Ambient backdrop", "A soft, blurred cover behind the expanded player and full-screen lyrics.", &mut v) {
+            app.s.ambient_backdrop = v;
+            app.dirty = true;
+        }
+        let mut v = app.s.show_now_playing_panel;
+        if switch_row(ui, &pal, "Open Now Playing panel at start", "Show the right-hand panel when Rustify launches.", &mut v) {
+            app.s.show_now_playing_panel = v;
+            app.dirty = true;
+        }
+    });
+
+    // Playback
+    section(ui, &pal, icon::PLAY_CIRCLE, "Playback", |ui| {
+        let mut v = app.s.media_keys;
+        let desc = match &app.hotkey_error {
+            Some(e) if app.s.media_keys => format!("Play/pause, next and previous keys work even when Rustify is in the background. {e}"),
+            _ => "Play/pause, next and previous keys work even when Rustify is in the background. Turn off if the Spotify app on this PC should handle them instead.".into(),
+        };
+        if switch_row(ui, &pal, "Global media keys", &desc, &mut v) {
+            let ctx = ui.ctx().clone();
+            app.set_media_keys(&ctx, v);
+        }
+        let mut s = app.s.seek_step_secs;
+        row(ui, &pal, "Seek step", "Shift + ← / → jumps by this much.", |ui| {
+            ui.add(egui::Slider::new(&mut s, 5..=60).suffix(" s"));
+        });
+        if s != app.s.seek_step_secs {
+            app.s.seek_step_secs = s;
+            app.dirty = true;
+        }
+        let mut s = app.s.volume_step;
+        row(ui, &pal, "Volume step", "Ctrl + ↑ / ↓ changes volume by this much.", |ui| {
+            ui.add(egui::Slider::new(&mut s, 1..=20).suffix(" %"));
+        });
+        if s != app.s.volume_step {
+            app.s.volume_step = s;
+            app.dirty = true;
+        }
+        let dev = app.s.preferred_device.clone();
+        row(ui, &pal, "Preferred device", "Used automatically when nothing is playing anywhere. Set by picking a device.", |ui| {
+            if dev.is_some() && pill(ui, &pal, "Forget", false).clicked() {
+                app.s.preferred_device = None;
+                app.player.preferred_device = None;
+                app.dirty = true;
+            }
+            ui.label(RichText::new(if dev.is_some() { "Remembered" } else { "None yet" }).color(pal.text_dim));
+        });
+        row(ui, &pal, "Sleep timer", "Pause playback after a while.", |ui| {
+            if pill(ui, &pal, &super::shell::sleep_label(app), false).clicked() {
+                app.act(Action::OpenModal(|| Modal::SleepTimer));
+            }
+        });
+    });
+
+    // Audio quality
+    section(ui, &pal, icon::WAVEFORM, "Audio quality", |ui| {
+        ui.add(egui::Label::new(RichText::new(
+            "Rustify is a Spotify Connect controller: the Spotify app on your chosen device streams and decodes the audio, so you get exactly the quality that device is set to — including Spotify Lossless (FLAC up to 24-bit/44.1 kHz) on Premium plans in markets where Spotify offers it. Rustify never re-encodes or degrades audio.",
+        ).color(pal.text_dim)).wrap());
+        ui.add_space(8.0);
+        ui.add(egui::Label::new(RichText::new(
+            "Spotify's Web API does not report the stream format of the current track, so Rustify shows no Hi-Fi or Lossless badge rather than a guess.",
+        ).color(pal.text_faint).size(12.5)).wrap());
+        ui.add_space(10.0);
+        ui.horizontal(|ui| {
+            if pill(ui, &pal, "Open Spotify to check Media quality", true).clicked() {
+                app.act(Action::OpenExternal("spotify:".into()));
+            }
+        });
+    });
+
+    // Lyrics
+    section(ui, &pal, icon::MICROPHONE_STAGE, "Lyrics", |ui| {
+        let mut v = app.s.lyrics_enabled;
+        if switch_row(ui, &pal, "Show lyrics", "Fetched from LRCLIB only while a lyrics view is open; that sends the song title, artist, album and length to lrclib.net.", &mut v) {
+            app.s.lyrics_enabled = v;
+            app.lyrics = None;
+            app.dirty = true;
+        }
+        let mut sc = app.s.lyrics_scale;
+        row(ui, &pal, "Text size", "", |ui| {
+            ui.add(egui::Slider::new(&mut sc, 0.7..=1.8).step_by(0.05).custom_formatter(|v, _| format!("{:.0}%", v * 100.0)));
+        });
+        if (sc - app.s.lyrics_scale).abs() > 0.001 {
+            app.s.lyrics_scale = sc;
+            app.dirty = true;
+        }
+        let mut v = app.s.lyrics_centered;
+        if switch_row(ui, &pal, "Centre lyrics in the side panel", "", &mut v) {
+            app.s.lyrics_centered = v;
+            app.dirty = true;
+        }
+        let mut off = app.s.lyrics_offset_ms as i32;
+        row(ui, &pal, "Timing offset", "Shift synced lyrics if they run early or late on your setup.", |ui| {
+            ui.add(egui::Slider::new(&mut off, -3000..=3000).step_by(50.0).suffix(" ms"));
+        });
+        if off as i64 != app.s.lyrics_offset_ms {
+            app.s.lyrics_offset_ms = off as i64;
+            app.dirty = true;
+        }
+    });
+
+    // Privacy
+    section(ui, &pal, icon::SHIELD_CHECK, "Privacy & blocking", |ui| {
+        row(ui, &pal, "Rustify Shield", "Firewall for every connection Rustify makes, with a live log.", |ui| {
+            if pill(ui, &pal, "Open Shield", true).clicked() {
+                app.act(Action::Nav(Route::Shield));
+            }
+        });
+    });
+
+    // Application
+    section(ui, &pal, icon::GEAR, "Application", |ui| {
+        if app.cache_size.is_none() {
+            app.cache_size = Some(spawn(ui.ctx(), net::art_cache_size));
+        }
+        let size = app.cache_size.as_ref().and_then(|p| p.ready()).copied();
+        let label = size.map(|b| format!("{:.1} MB of artwork stored on this PC", b as f64 / 1_048_576.0)).unwrap_or_else(|| "Measuring…".into());
+        row(ui, &pal, "Artwork cache", &label, |ui| {
+            if pill(ui, &pal, "Clear cache", false).clicked() {
+                net::clear_art_cache();
+                ui.ctx().forget_all_images();
+                app.cache_size = None;
+                app.colors.clear();
+                app.toast("Artwork cache cleared", ToastKind::Success);
+            }
+        });
+        row(ui, &pal, "Settings folder", &config_dir().display().to_string(), |ui| {
+            if pill(ui, &pal, "Open", false).clicked() {
+                app.act(Action::OpenExternal(config_dir().display().to_string()));
+            }
+        });
+        row(ui, &pal, "Keyboard shortcuts", "Press ? anywhere to see them.", |ui| {
+            if pill(ui, &pal, "Show", false).clicked() {
+                app.act(Action::OpenModal(|| Modal::Shortcuts));
+            }
+        });
+        row(ui, &pal, "Reset preferences", "Restore default appearance and behaviour. You stay signed in.", |ui| {
+            if pill(ui, &pal, "Reset", false).clicked() {
+                let client_id = app.s.client_id.clone();
+                app.s = Settings { client_id, onboarding_done: true, ..Settings::default() };
+                *app.shield.settings.write() = app.s.shield.clone();
+                app.dirty = true;
+                app.toast("Preferences reset", ToastKind::Success);
+            }
+        });
+    });
+
+    section(ui, &pal, icon::INFO, "About", |ui| {
+        row(ui, &pal, &format!("Rustify {}", env!("CARGO_PKG_VERSION")), "Created by Trampis, gvnx and Claude.", |ui| {
+            if pill(ui, &pal, "About Rustify", false).clicked() {
+                app.act(Action::Nav(Route::About));
+            }
+        });
+    });
+}
+
+// ---------------------------------------------------------------------------------------------
+// Shield
+
+pub fn shield(app: &mut App, ui: &mut Ui) {
+    let pal = app.pal;
+    app.page_tint = Some(theme::lerp_color(pal.bg, pal.success, 0.4));
+    page_title(ui, &pal, "Rustify Shield", "A firewall for every connection Rustify makes. Nothing leaves this app without passing it.");
+
+    let (allowed, blocked, mut hosts, log) = {
+        let s = app.shield.stats.lock();
+        let mut hosts: Vec<(String, HostKind, u64, bool)> = s.allowed.iter().map(|(h, (k, n))| (h.clone(), *k, *n, false)).collect();
+        hosts.extend(s.blocked.iter().map(|(h, (k, n))| (h.clone(), *k, *n, true)));
+        (s.total_allowed, s.total_blocked, hosts, s.log.iter().take(60).cloned().collect::<Vec<_>>())
+    };
+    hosts.sort_by(|a, b| b.2.cmp(&a.2));
+
+    let w = ((ui.available_width() - 20.0) / 3.0).floor();
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 10.0;
+        stat(ui, &pal, w, icon::CHECK_CIRCLE, &allowed.to_string(), "requests allowed", pal.success);
+        stat(ui, &pal, w, icon::PROHIBIT, &blocked.to_string(), "requests blocked", pal.accent_mid());
+        stat(ui, &pal, w, icon::GLOBE, &hosts.len().to_string(), "hosts contacted", pal.text);
+    });
+
+    section(ui, &pal, icon::INFO, "What Shield does — and doesn't", |ui| {
+        for line in [
+            "Rustify is a native app with no embedded web pages, so there are no ad slots, trackers or third-party scripts to load. Shield guarantees it stays that way by checking every outbound request.",
+            "Strict mode allows only the hosts Rustify needs: Spotify's API and sign-in, Spotify's artwork servers and (when lyrics are on) lrclib.net.",
+            "Spotify only plays ads on Free accounts, and controlling playback through Spotify's API requires Premium — so Rustify listeners don't hear Spotify ads. Rustify does not modify Spotify's apps or skip ads on Free accounts.",
+        ] {
+            ui.horizontal_top(|ui| {
+                ui.label(RichText::new("•").color(pal.accent_mid()));
+                ui.add(egui::Label::new(RichText::new(line).color(pal.text_dim)).wrap());
+            });
+            ui.add_space(4.0);
+        }
+    });
+
+    section(ui, &pal, icon::SLIDERS_HORIZONTAL, "Protection", |ui| {
+        let mut s = app.shield.settings.read().clone();
+        let mut changed = false;
+        changed |= switch_row(ui, &pal, "Strict mode", "Block every host Rustify doesn't need.", &mut s.strict);
+        changed |= switch_row(ui, &pal, "Block ads & trackers", &format!("{} known advertising, analytics and telemetry domains.", AD_TRACKER_DOMAINS.len()), &mut s.block_ads_trackers);
+        changed |= switch_row(ui, &pal, "Load artwork", "Turn off to fetch no images at all (covers show placeholders).", &mut s.load_artwork);
+        changed |= switch_row(ui, &pal, "Minimal identification", "Tell the lyrics service only “Rustify/version”, nothing more.", &mut s.minimal_user_agent);
+        if changed {
+            *app.shield.settings.write() = s;
+            app.dirty = true;
+        }
+    });
+
+    section(ui, &pal, icon::LIST_BULLETS, "Your block list", |ui| {
+        ui.label(RichText::new("Add any domain to block it everywhere in Rustify (subdomains included).").color(pal.text_dim));
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            ui.set_max_width(520.0);
+            let r = text_field(ui, &pal, &mut app.shield_input, "example.com", false);
+            let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            if (pill(ui, &pal, "Block", true).clicked() || enter) && !app.shield_input.trim().is_empty() {
+                let d = app.shield_input.trim().trim_start_matches("https://").trim_start_matches("http://").trim_end_matches('/').to_lowercase();
+                if d.contains('.') && !d.contains(' ') {
+                    let mut s = app.shield.settings.write();
+                    if !s.custom_blocklist.contains(&d) {
+                        s.custom_blocklist.push(d);
+                    }
+                    drop(s);
+                    app.shield_input.clear();
+                    app.dirty = true;
+                } else {
+                    app.toast("Enter a domain like example.com", ToastKind::Info);
+                }
+            }
+        });
+        ui.add_space(8.0);
+        let list = app.shield.settings.read().custom_blocklist.clone();
+        if list.is_empty() {
+            ui.label(RichText::new("No custom rules yet.").color(pal.text_faint));
+        }
+        for d in list {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(icon::PROHIBIT).color(pal.accent_mid()));
+                ui.label(RichText::new(&d).color(pal.text));
+                if ghost_icon(ui, &pal, icon::X, 14.0, None, "Remove rule").clicked() {
+                    app.shield.settings.write().custom_blocklist.retain(|x| *x != d);
+                    app.dirty = true;
+                }
+            });
+        }
+        if app.shield.settings.read().custom_blocklist.iter().any(|d| net::classify(d) == HostKind::Spotify) {
+            ui.label(RichText::new("Blocking Spotify's own API will stop Rustify from working.").color(pal.danger));
+        }
+    });
+
+    section(ui, &pal, icon::GLOBE, "Hosts", |ui| {
+        if hosts.is_empty() {
+            ui.label(RichText::new("No connections yet.").color(pal.text_faint));
+        }
+        for (h, kind, n, blocked) in hosts {
+            ui.horizontal(|ui| {
+                let (g, c) = if blocked { (icon::PROHIBIT, pal.accent_mid()) } else { (icon::CHECK, pal.success) };
+                ui.label(RichText::new(g).color(c));
+                ui.add_sized(Vec2::new(260.0, 18.0), egui::Label::new(RichText::new(&h).color(pal.text)).truncate());
+                ui.add_sized(Vec2::new(120.0, 18.0), egui::Label::new(RichText::new(kind.label()).color(pal.text_dim)));
+                ui.label(RichText::new(format!("{n}×")).color(pal.text_faint));
+            });
+        }
+    });
+
+    section(ui, &pal, icon::CLOCK_COUNTER_CLOCKWISE, "Recent activity", |ui| {
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("The latest 60 requests, newest first.").color(pal.text_dim));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if pill(ui, &pal, "Reset counters", false).clicked() {
+                    app.shield.reset_stats();
+                }
+            });
+        });
+        ui.add_space(6.0);
+        for e in log {
+            let secs = e.at.elapsed().map(|d| d.as_secs()).unwrap_or(0);
+            let ago = if secs < 60 { format!("{secs}s ago") } else { format!("{}m ago", secs / 60) };
+            ui.horizontal(|ui| {
+                let (g, c) = if e.blocked { (icon::PROHIBIT, pal.accent_mid()) } else { (icon::ARROW_UP_RIGHT, pal.text_faint) };
+                ui.label(RichText::new(g).color(c));
+                ui.add_sized(Vec2::new(70.0, 16.0), egui::Label::new(RichText::new(ago).size(12.0).color(pal.text_faint)));
+                ui.add_sized(Vec2::new(240.0, 16.0), egui::Label::new(RichText::new(&e.host).size(12.5).color(pal.text)).truncate());
+                ui.label(RichText::new(if e.blocked { e.reason } else { e.kind.label() }).size(12.0).color(if e.blocked { pal.accent_mid() } else { pal.text_dim }));
+            });
+        }
+    });
+}
+
+fn stat(ui: &mut Ui, pal: &Palette, width: f32, glyph: &str, value: &str, label: &str, color: egui::Color32) {
+    Frame::new().fill(pal.surface).corner_radius(12).inner_margin(Margin::symmetric(18, 14)).show(ui, |ui| {
+        ui.set_width(width - 36.0);
+        ui.vertical(|ui| {
+            ui.label(RichText::new(glyph).size(20.0).color(color));
+            ui.label(RichText::new(value).font(theme::black(30.0)).color(pal.text));
+            ui.label(RichText::new(label).color(pal.text_dim));
+        });
+    });
+}
+
+// ---------------------------------------------------------------------------------------------
+// About
+
+pub fn about(app: &mut App, ui: &mut Ui) {
+    let pal = app.pal;
+    app.page_tint = Some(theme::BRAND_RED);
+    ui.add_space(40.0);
+    ui.vertical_centered(|ui| {
+        let (rect, _) = ui.allocate_exact_size(Vec2::splat(150.0), Sense::hover());
+        let t = ui.input(|i| i.time) as f32;
+        let pulse = if app.s.animations {
+            app.wants_anim = true;
+            Some(t * 0.35)
+        } else {
+            None
+        };
+        ui.painter().circle_filled(rect.center() + Vec2::new(0.0, 10.0), 66.0, with_alpha(theme::BRAND_RED, 0.25));
+        theme::draw_logo(ui.painter(), rect.center(), 68.0, pulse);
+        ui.add_space(18.0);
+        ui.label(RichText::new("RUSTIFY").font(theme::black(52.0)).color(pal.text));
+        ui.label(RichText::new("Your music. Your experience.").font(theme::semibold(18.0)).color(pal.text_dim));
+        ui.add_space(4.0);
+        ui.label(RichText::new("Music, refined.").font(theme::regular(14.0)).color(pal.text_faint));
+        ui.add_space(26.0);
+        ui.label(RichText::new("CREATED BY").font(theme::bold(11.0)).color(pal.text_faint));
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            let names = ["Trampis", "gvnx", "Claude"];
+            let w: f32 = 3.0 * 130.0;
+            ui.add_space((ui.available_width() - w) / 2.0);
+            for n in names {
+                let (rect, _) = ui.allocate_exact_size(Vec2::new(122.0, 44.0), Sense::hover());
+                ui.painter().rect_filled(rect, 22, pal.surface);
+                ui.painter().text(rect.center(), Align2::CENTER_CENTER, n, theme::bold(16.0), pal.text);
+                ui.add_space(8.0);
+            }
+        });
+        ui.add_space(26.0);
+        ui.label(RichText::new(format!("Version {}  •  Built with Rust and egui", env!("CARGO_PKG_VERSION"))).color(pal.text_dim));
+        ui.add_space(4.0);
+        ui.label(RichText::new("Lyrics by LRCLIB  •  Typeface: Inter  •  Icons: Phosphor").small().color(pal.text_faint));
+        ui.add_space(18.0);
+        ui.add(egui::Label::new(RichText::new(
+            "Rustify is an independent app that uses the Spotify Web API. It is not affiliated with, sponsored or endorsed by Spotify. Spotify is a trademark of Spotify AB.",
+        ).small().color(pal.text_faint)).wrap());
+        ui.add_space(18.0);
+        ui.horizontal(|ui| {
+            ui.add_space((ui.available_width() - 330.0) / 2.0);
+            if pill(ui, &pal, "Keyboard shortcuts", false).clicked() {
+                app.act(Action::OpenModal(|| Modal::Shortcuts));
+            }
+            ui.add_space(8.0);
+            if pill(ui, &pal, "Settings", false).clicked() {
+                app.act(Action::Nav(Route::Settings));
+            }
+        });
+    });
+    let _ = auth::REDIRECT_URI;
+    let _ = Rect::NOTHING;
+}
