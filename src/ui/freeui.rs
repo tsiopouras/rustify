@@ -130,7 +130,7 @@ pub fn search(app: &mut App, ui: &mut Ui) {
         return;
     }
     app.register_free(&list);
-    section_title(ui, &pal, "Full songs · Audius", None);
+    section_title(ui, &pal, if crate::free::ytdlp().is_some() { "Full songs · Audius and YouTube" } else { "Full songs · Audius" }, None);
     let ts = tracks(&list);
     let rows: Vec<Row> = ts.iter().enumerate().map(|(i, t)| Row { track: t, added: None, index: i }).collect();
     let uris = ts.iter().map(|t| t.uri.clone()).collect();

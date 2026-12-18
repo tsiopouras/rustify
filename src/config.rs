@@ -279,6 +279,10 @@ pub struct Settings {
     pub mini_pinned: bool,
     /// Spotify mode: play inside Rustify (Spotify's Web Playback SDK) instead of the Spotify app.
     pub in_app_playback: bool,
+    /// Free mode: also find and play songs on YouTube through the user's own yt-dlp (personal use).
+    pub youtube_bridge: bool,
+    /// Where yt-dlp is; empty = next to Rustify.exe or on PATH.
+    pub ytdlp_path: String,
 }
 
 impl Default for Settings {
@@ -319,6 +323,8 @@ impl Default for Settings {
             mini_card: false,
             mini_pinned: true,
             in_app_playback: true,
+            youtube_bridge: false,
+            ytdlp_path: String::new(),
         }
     }
 }

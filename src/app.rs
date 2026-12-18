@@ -308,6 +308,8 @@ pub struct App {
     trim_images: bool,
     /// In-app Spotify playback (Web Playback SDK in a hidden WebView2).
     pub web_state: crate::webplayer::WebState,
+    /// The yt-dlp the YouTube bridge uses, when it's on and found.
+    pub ytdlp_found: Option<std::path::PathBuf>,
     web_started: Instant,
     web_token: Option<Promise<ApiResult<String>>>,
     #[cfg(windows)]
@@ -414,6 +416,7 @@ impl App {
             wants_ambient: false,
             trim_images: false,
             web_state: crate::webplayer::WebState::Off,
+            ytdlp_found: None,
             web_started: Instant::now(),
             web_token: None,
             #[cfg(windows)]
@@ -462,6 +465,7 @@ impl App {
                 app.start_session(&cc.egui_ctx, token);
             }
         app.setup_hotkeys(&cc.egui_ctx);
+        app.apply_youtube_bridge();
         app
     }
 
@@ -525,6 +529,13 @@ impl App {
         self.fwd.clear();
         self.onboarding_step = 2;
         self.auth_error = reason;
+    }
+
+    /// Point Free mode at yt-dlp (or nowhere) after the YouTube bridge settings change.
+    pub fn apply_youtube_bridge(&mut self) {
+        self.ytdlp_found = if self.s.youtube_bridge { free::locate_ytdlp(&self.s.ytdlp_path) } else { None };
+        free::set_ytdlp(self.ytdlp_found.clone());
+        self.free_results.clear();
     }
 
     /// Close the in-app player (its engine and memory go with it).

@@ -111,6 +111,39 @@ pub fn settings(app: &mut App, ui: &mut Ui) {
                 app.act(Action::OpenModal(Modal::import));
             }
         });
+        // YouTube bridge (Free mode, personal use, the user's own yt-dlp).
+        let mut on = app.s.youtube_bridge;
+        let status = match (&app.ytdlp_found, app.s.youtube_bridge) {
+            (_, false) => "Off.".to_string(),
+            (Some(p), true) => format!("On, using {}.", p.display()),
+            (None, true) => "yt-dlp wasn't found. Download yt-dlp.exe and put it next to Rustify.exe, or enter its path below.".to_string(),
+        };
+        let desc = format!(
+            "Free mode: search and play songs from YouTube, and import YouTube / YouTube Music playlists as they are. Uses your own copy of yt-dlp, which runs outside Shield. For personal use; YouTube's terms don't allow downloading. {status}"
+        );
+        if switch_row(ui, &pal, "YouTube bridge (yt-dlp)", &desc, &mut on) {
+            app.s.youtube_bridge = on;
+            app.dirty = true;
+            app.apply_youtube_bridge();
+        }
+        if app.s.youtube_bridge {
+            // Typed text lives in a buffer until the box loses focus, then it's applied.
+            let buf_id = egui::Id::unique("ytdlp_path_edit");
+            let mut path = ui.ctx().data(|d| d.get_temp::<String>(buf_id)).unwrap_or_else(|| app.s.ytdlp_path.clone());
+            let mut changed = false;
+            row(ui, &pal, "yt-dlp location", "Leave empty to use yt-dlp next to Rustify.exe or on PATH.", |ui| {
+                if pill(ui, &pal, "Get yt-dlp", false).clicked() {
+                    app.act(Action::OpenExternal("https://github.com/yt-dlp/yt-dlp/releases/latest".into()));
+                }
+                changed = ui.add(egui::TextEdit::singleline(&mut path).hint_text("C:\\Tools\\yt-dlp.exe").desired_width(220.0)).lost_focus();
+            });
+            ui.ctx().data_mut(|d| d.insert_temp(buf_id, path.clone()));
+            if changed && path != app.s.ytdlp_path {
+                app.s.ytdlp_path = path;
+                app.dirty = true;
+                app.apply_youtube_bridge();
+            }
+        }
     });
 
     if app.sp.is_some() {

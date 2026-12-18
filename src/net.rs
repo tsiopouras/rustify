@@ -136,6 +136,8 @@ pub fn classify(host: &str) -> HostKind {
             // Public lookup / embed-info endpoints used by playlist import.
             || h == "itunes.apple.com"
             || h == "www.youtube.com"
+            // YouTube bridge artwork.
+            || h == "i.ytimg.com"
             || h == "soundcloud.com" =>
         {
             HostKind::FreeMusic

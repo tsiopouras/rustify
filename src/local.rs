@@ -6,7 +6,7 @@
 use crate::api::{Actions, Device, Disallows, PlaybackState};
 use crate::data::spawn;
 use crate::free::{self, FreeTrack};
-use crate::net::{self, Shield};
+use crate::net::Shield;
 use eframe::egui;
 use poll_promise::Promise;
 use rodio::Source;
@@ -152,8 +152,7 @@ impl LocalPlayer {
         self.wants_play = true;
         let shield = shield.clone();
         self.loading = Some((self.generation, spawn(ctx, move || {
-            let url = free::stream_url(&t)?;
-            net::fetch_media(&shield, &url)
+            free::fetch_audio(&shield, &t)
         })));
     }
 
@@ -267,7 +266,8 @@ impl LocalPlayer {
                         Ok(dec) => {
                             let ch = dec.channels().get();
                             let khz = dec.sample_rate().get() as f32 / 1000.0;
-                            self.format = Some(format!("{} · {khz:.1} kHz · {}", "MP3", if ch >= 2 { "stereo" } else { "mono" }));
+                            let codec = if self.current.as_ref().is_some_and(|t| t.source == free::Source::YouTube) { "AAC" } else { "MP3" };
+                            self.format = Some(format!("{codec} · {khz:.1} kHz · {}", if ch >= 2 { "stereo" } else { "mono" }));
                             self.set_volume(self.volume);
                             if let Some(pl) = &self.player {
                                 pl.append(dec);

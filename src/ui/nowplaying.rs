@@ -118,7 +118,7 @@ fn now_playing_card(app: &mut App, ui: &mut Ui) {
     info_card(ui, &pal, |ui| {
         ui.label(RichText::new("About this track").font(theme::bold(15.0)).color(pal.text));
         ui.add_space(6.0);
-        if let Some(a) = &t.album {
+        if let Some(a) = t.album.as_ref().filter(|a| !a.name.is_empty()) {
             kv(ui, &pal, "Album", &a.name);
             if !a.release_date.is_empty() {
                 kv(ui, &pal, "Released", &a.release_date);

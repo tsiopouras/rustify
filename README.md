@@ -62,6 +62,7 @@ One small `.exe`, with no browser engine, installer or telemetry.
   - A live lyrics card in Now Playing, and a full-screen view with cover, controls and lyrics over a moving background painted from the cover's colours.
 - **Mini player**: a compact bar or a large-artwork card, pin on top, live lyric line, scroll to change the volume.
 - **Free mode (no Premium needed)**: full-length songs from [Audius](https://audius.co), streamed and played by Rustify itself. Playlists and Liked Songs are stored on your computer. Full songs only, never previews.
+- **YouTube bridge (optional, personal use):** with your own [yt-dlp](https://github.com/yt-dlp/yt-dlp), Free mode also searches and plays YouTube, and YouTube / YouTube Music playlists import as they are. It's off by default, yt-dlp isn't bundled, and YouTube's terms don't allow downloading.
 - **Import playlists** from Spotify, Apple Music, YouTube Music, SoundCloud, Deezer, Audius, Amazon Music or any CSV / song list: pick the app, then paste a link or drop a CSV file.
 - **Search**: songs, artists, albums, playlists and podcasts; recent searches; paste any Spotify link to open it.
 - **Your Library**: grid or list, sorting, filtering, pinning, and per-playlist song order (newest first, title, artist and more).

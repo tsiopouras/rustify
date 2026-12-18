@@ -38,6 +38,8 @@ fn soundcloud_base() -> String {
 pub enum Source {
     Audius,
     Deezer,
+    /// Through the YouTube bridge (the user's own yt-dlp).
+    YouTube,
 }
 
 impl Source {
@@ -45,6 +47,7 @@ impl Source {
         match self {
             Source::Audius => "Audius",
             Source::Deezer => "Deezer",
+            Source::YouTube => "YouTube",
         }
     }
 }
@@ -77,6 +80,7 @@ impl FreeTrack {
         match self.source {
             Source::Audius => format!("audius:track:{}", self.id),
             Source::Deezer => format!("deezer:track:{}", self.id),
+            Source::YouTube => format!("youtube:track:{}", self.id),
         }
     }
 
@@ -237,7 +241,26 @@ fn deezer_collection(shield: &Shield, kind: &str, id: &str) -> Result<(String, V
 // Search & playback URLs
 
 pub fn search(shield: &Shield, q: &str) -> Result<Vec<FreeTrack>, String> {
-    audius_search(shield, q)
+    if ytdlp().is_none() {
+        return audius_search(shield, q);
+    }
+    // Audius and YouTube side by side; Audius first. Either one failing still shows the other.
+    let (audius, youtube) = std::thread::scope(|s| {
+        let yt = s.spawn(|| youtube_search(q, 8));
+        (audius_search(shield, q), yt.join().unwrap_or_else(|_| Err("yt-dlp stopped".into())))
+    });
+    match (audius, youtube) {
+        (Err(e), Err(_)) => Err(e),
+        (a, y) => Ok(a.unwrap_or_default().into_iter().chain(y.unwrap_or_default()).collect()),
+    }
+}
+
+/// The song's audio, ready to decode.
+pub fn fetch_audio(shield: &Shield, t: &FreeTrack) -> Result<Vec<u8>, String> {
+    match t.source {
+        Source::YouTube => youtube_audio(&t.id),
+        _ => crate::net::fetch_media(shield, &stream_url(t)?),
+    }
 }
 
 pub fn stream_url(t: &FreeTrack) -> Result<String, String> {
@@ -245,6 +268,7 @@ pub fn stream_url(t: &FreeTrack) -> Result<String, String> {
         Source::Audius => Ok(format!("{}/tracks/{}/stream?app_name={APP_NAME}", audius_base(), t.id)),
         // Older libraries may hold Deezer previews; Free mode only plays full songs.
         Source::Deezer => Err("Previews aren't played — Free mode plays full songs only.".into()),
+        Source::YouTube => Err("YouTube songs are fetched by yt-dlp.".into()),
     }
 }
 
@@ -285,7 +309,124 @@ impl Wanted {
 /// Find a full-length version on Audius that clearly matches (title and artist).
 pub fn find(shield: &Shield, w: &Wanted) -> Option<FreeTrack> {
     let q = format!("{} {}", w.artist, crate::lyrics::strip_feat(&w.title));
-    audius_search(shield, q.trim()).ok()?.into_iter().find(|t| same_song(&t.title, &t.artist, &w.title, &w.artist))
+    let audius = audius_search(shield, q.trim()).ok().and_then(|r| r.into_iter().find(|t| same_song(&t.title, &t.artist, &w.title, &w.artist)));
+    if audius.is_some() || ytdlp().is_none() {
+        return audius;
+    }
+    // YouTube bridge: the first result that is really this song.
+    let q = format!("{} - {}", w.artist, crate::lyrics::strip_feat(&w.title));
+    let found = youtube_search(q.trim_start_matches(" - "), 4).ok()?;
+    let want = normalize(&crate::lyrics::strip_feat(&w.title));
+    found
+        .iter()
+        .find(|t| same_song(&t.title, &t.artist, &w.title, &w.artist))
+        .or_else(|| found.iter().find(|t| !want.is_empty() && normalize(&t.title).contains(&want)))
+        .cloned()
+}
+
+// ---------------------------------------------------------------------------------------------
+// YouTube bridge (opt-in, personal use): the user's own yt-dlp finds and fetches the audio.
+
+static YTDLP: parking_lot::Mutex<Option<std::path::PathBuf>> = parking_lot::Mutex::new(None);
+
+pub fn set_ytdlp(path: Option<std::path::PathBuf>) {
+    *YTDLP.lock() = path;
+}
+
+pub fn ytdlp() -> Option<std::path::PathBuf> {
+    YTDLP.lock().clone()
+}
+
+/// yt-dlp: the path from Settings, else next to Rustify.exe, else on PATH.
+pub fn locate_ytdlp(custom: &str) -> Option<std::path::PathBuf> {
+    let name = if cfg!(windows) { "yt-dlp.exe" } else { "yt-dlp" };
+    let mut places = Vec::new();
+    if !custom.trim().is_empty() {
+        places.push(std::path::PathBuf::from(custom.trim().trim_matches('"')));
+    }
+    if let Some(dir) = std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.to_path_buf())) {
+        places.push(dir.join(name));
+    }
+    if let Some(paths) = std::env::var_os("PATH") {
+        places.extend(std::env::split_paths(&paths).map(|d| d.join(name)));
+    }
+    places.into_iter().find(|p| p.is_file())
+}
+
+fn ytdlp_run(args: &[&str]) -> Result<Vec<u8>, String> {
+    let exe = ytdlp().ok_or("The YouTube bridge is off (Settings → Music source).")?;
+    let mut cmd = std::process::Command::new(exe);
+    cmd.args(["--ignore-config", "--no-warnings", "--quiet"]).args(args).stdin(std::process::Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000); // no console window
+    }
+    let out = cmd.output().map_err(|e| format!("Couldn't run yt-dlp: {e}"))?;
+    if !out.status.success() {
+        let err = String::from_utf8_lossy(&out.stderr);
+        let last = err.lines().rev().map(str::trim).find(|l| !l.is_empty()).unwrap_or("it stopped with an error");
+        return Err(format!("yt-dlp: {last}"));
+    }
+    Ok(out.stdout)
+}
+
+/// A video from yt-dlp's JSON, as a song: "Artist - Title (Official Video)" → artist + title.
+fn youtube_entry(v: &Value) -> Option<FreeTrack> {
+    let id = v["id"].as_str()?.to_string();
+    if id.len() != 11 {
+        return None; // channels and playlists, not videos
+    }
+    let channel = v["channel"].as_str().or(v["uploader"].as_str()).unwrap_or("").trim_end_matches(" - Topic").trim().to_string();
+    let title = clean_video_title(v["title"].as_str().unwrap_or(""));
+    if title.is_empty() || matches!(title.as_str(), "[Deleted video]" | "[Private video]") {
+        return None;
+    }
+    let (artist, title) = match title.split_once(" - ") {
+        Some((a, t)) => (a.trim().to_string(), t.trim().to_string()),
+        None => (channel, title),
+    };
+    Some(FreeTrack {
+        source: Source::YouTube,
+        link: format!("https://www.youtube.com/watch?v={id}"),
+        image: Some(format!("https://i.ytimg.com/vi/{id}/hqdefault.jpg")),
+        image_small: Some(format!("https://i.ytimg.com/vi/{id}/mqdefault.jpg")),
+        duration_ms: (v["duration"].as_f64().unwrap_or(0.0) * 1000.0) as u64,
+        id,
+        title,
+        artist,
+        album: String::new(),
+        explicit: false,
+        preview: false,
+    })
+}
+
+pub fn youtube_search(q: &str, n: usize) -> Result<Vec<FreeTrack>, String> {
+    let out = ytdlp_run(&["--flat-playlist", "--dump-json", &format!("ytsearch{n}:{q}")])?;
+    Ok(String::from_utf8_lossy(&out).lines().filter_map(|l| serde_json::from_str::<Value>(l).ok()).filter_map(|v| youtube_entry(&v)).collect())
+}
+
+/// A YouTube / YouTube Music playlist (every video) or a single video.
+fn youtube_list(link: &str) -> Result<(String, Vec<FreeTrack>), String> {
+    let link = link.replace("music.youtube.com", "www.youtube.com");
+    let out = ytdlp_run(&["--flat-playlist", "--dump-single-json", &link])?;
+    let v: Value = serde_json::from_slice(&out).map_err(|e| format!("yt-dlp gave unexpected output: {e}"))?;
+    match v["entries"].as_array() {
+        Some(entries) => Ok((v["title"].as_str().unwrap_or("YouTube playlist").to_string(), entries.iter().filter_map(youtube_entry).collect())),
+        None => {
+            let t = youtube_entry(&v).ok_or("That YouTube link isn't a video or a playlist.")?;
+            Ok((t.title.clone(), vec![t]))
+        }
+    }
+}
+
+/// The audio (AAC in MP4, which Rustify decodes) of a video, fetched by yt-dlp.
+fn youtube_audio(id: &str) -> Result<Vec<u8>, String> {
+    let out = ytdlp_run(&["-f", "bestaudio[ext=m4a]/bestaudio[acodec^=mp4a]", "-o", "-", &format!("https://www.youtube.com/watch?v={id}")])?;
+    if out.is_empty() {
+        return Err("yt-dlp returned no audio for this video.".into());
+    }
+    Ok(out)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -466,6 +607,21 @@ pub fn collect(shield: &Shield, sp: Option<&Spotify>, input: &str, progress: &Pr
     let lines: Vec<&str> = input.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
     // YouTube / YouTube Music / SoundCloud song links (one per line).
     let video_links: Vec<&str> = lines.iter().copied().filter(|l| is_youtube(l) || l.contains("soundcloud.com/")).collect();
+    // YouTube bridge: YouTube / YouTube Music videos and playlists come in as themselves.
+    if ytdlp().is_some() && !video_links.is_empty() && video_links.len() == lines.len() && video_links.iter().all(|l| is_youtube(l)) {
+        progress.total.store(video_links.len(), Ordering::Relaxed);
+        let mut name = String::from("Imported from YouTube");
+        let mut tracks = Vec::new();
+        for l in &video_links {
+            let (n, t) = youtube_list(l)?;
+            if video_links.len() == 1 {
+                name = n;
+            }
+            tracks.extend(t);
+            progress.done.fetch_add(1, Ordering::Relaxed);
+        }
+        return Ok(Collected::Ready(name, tracks));
+    }
     if !video_links.is_empty() && video_links.len() == lines.len() {
         if video_links.iter().any(|l| l.contains("list=") || l.contains("/sets/")) {
             let svc = if video_links[0].contains("soundcloud") { "SoundCloud" } else { "YouTube" };
@@ -763,6 +919,17 @@ mod tests {
         assert_eq!(clean_video_title("Never Gonna Give You Up (Official Video) (4K Remaster)"), "Never Gonna Give You Up");
         assert_eq!(clean_video_title("Song [Lyrics]"), "Song");
         assert_eq!(clean_video_title("Plain"), "Plain");
+    }
+
+    #[test]
+    fn youtube_titles() {
+        let v = serde_json::json!({"id": "dQw4w9WgXcQ", "title": "Rick Astley - Never Gonna Give You Up (Official Video) (4K Remaster)", "channel": "Rick Astley", "duration": 213.0});
+        let t = youtube_entry(&v).unwrap();
+        assert_eq!((t.artist.as_str(), t.title.as_str(), t.duration_ms, t.uri()), ("Rick Astley", "Never Gonna Give You Up", 213_000, "youtube:track:dQw4w9WgXcQ".to_string()));
+        let v = serde_json::json!({"id": "abcdefghijk", "title": "Blinding Lights", "channel": "The Weeknd - Topic"});
+        assert_eq!(youtube_entry(&v).unwrap().artist, "The Weeknd");
+        assert!(youtube_entry(&serde_json::json!({"id": "UCchannel123456", "title": "x"})).is_none());
+        assert!(youtube_entry(&serde_json::json!({"id": "abcdefghijk", "title": "[Private video]"})).is_none());
     }
 
     #[test]
