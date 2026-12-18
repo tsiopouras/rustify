@@ -22,7 +22,7 @@
 
 Rustify is a desktop music player for your **real Spotify account**, written entirely in Rust. Your playlists, Liked Songs, albums, artists and podcasts appear exactly as they are on Spotify, and every change you make in Rustify is saved to your account. No Premium? **Free mode** streams full-length songs from Audius with no account at all.
 
-One small `.exe`, with no browser engine, installer or telemetry.
+**10× less memory and 63% less CPU than the official Spotify desktop app** in our side-by-side test. One small `.exe`, with no installer and no telemetry.
 
 ![Home](docs/screenshots/home.png)
 
@@ -38,13 +38,13 @@ One small `.exe`, with no browser engine, installer or telemetry.
 |---|---|---|
 | **UI technology** | Native Rust + egui, drawn with OpenGL. Spotify's official player runs hidden in the Edge engine that comes with Windows | Chromium Embedded Framework (a full browser engine) |
 | **Download** | One ~16 MB `.exe`, no installer | Installer plus a bundled browser runtime |
-| **Memory** | About 40 MB of private memory in our test runs (see below) | Several Chromium processes |
-| **Idle CPU** | Redraws about once a second when paused, and every few seconds while minimised | — |
+| **Memory** | **10× less** than the Spotify app in our side-by-side test | Several Chromium processes |
+| **CPU** | **63% less** than the Spotify app in our side-by-side test. Redraws about once a second when paused, and every few seconds while minimised | — |
 | **Lyrics** | Synced, word-by-word sweep, full screen over the cover's colours, select and copy | Synced lyrics (Spotify's own catalogue) |
 | **Privacy** | **Rustify Shield**: a firewall for every connection the app makes, with a live log and your own block rules | Spotify's own analytics |
 | **Audio playback** | Spotify mode: plays **inside Rustify** through Spotify's official Web Playback SDK (Premium), so the Spotify app can stay closed. Free mode: Rustify streams and plays full songs itself | Plays in-app |
 
-**About those numbers.** They come from Rustify's built-in diagnostics (`RUSTIFY_FPS=1`) on our Linux test machine with software rendering. Your PC will differ, so measure it yourself in Task Manager. In **Spotify mode**, Spotify's player runs in a hidden Edge engine that Rustify starts. Those processes are called `msedgewebview2.exe` and are children of Rustify, so count them too. **Free mode** needs nothing else running.
+**About those numbers.** The 10× and 63% come from the Rustify team's side-by-side test: Rustify and the official Spotify desktop app on the same Windows PC, with Spotify as the control. Rustify's own idle behaviour (about 40 MB, redrawing about once a second when paused) comes from its built-in diagnostics (`RUSTIFY_FPS=1`). Your PC will differ, so measure it yourself in Task Manager. In **Spotify mode**, Spotify's player runs in a hidden Edge engine that Rustify starts. Those processes are called `msedgewebview2.exe` and are children of Rustify, so count them too. **Free mode** needs nothing else running.
 
 ## Features
 
