@@ -924,6 +924,19 @@ pub fn overlay(app: &mut App, ui: &mut Ui) {
 fn full_screen(app: &mut App, ui: &mut Ui, rect: Rect) {
     let pal = app.pal;
     let white = Color32::WHITE;
+    // Visualizer: bars along the bottom, moving with what Rustify is playing (Free mode).
+    if app.free_mode() && app.s.visualizer && app.player.is_playing() {
+        let n = 64;
+        let levels = app.viz_levels(n);
+        let band = Rect::from_min_max(Pos2::new(rect.left(), rect.bottom() - rect.height() * 0.28), rect.max);
+        let w = band.width() / n as f32;
+        for (i, l) in levels.iter().enumerate() {
+            let h = (l * l * band.height()).max(2.0);
+            let r = Rect::from_min_max(Pos2::new(band.left() + i as f32 * w + w * 0.18, band.bottom() - h), Pos2::new(band.left() + (i + 1) as f32 * w - w * 0.18, band.bottom()));
+            ui.painter().rect_filled(r, 2, with_alpha(white, 0.10 + 0.12 * l));
+        }
+        app.wants_anim = true;
+    }
     // Top bar
     let top = Rect::from_min_size(rect.min + Vec2::new(28.0, 20.0), Vec2::new(rect.width() - 56.0, 44.0));
     let mut tb = ui.new_child(UiBuilder::new().max_rect(top).layout(Layout::left_to_right(Align::Center)));
@@ -936,6 +949,11 @@ fn full_screen(app: &mut App, ui: &mut Ui, rect: Rect) {
             app.act(Action::Fullscreen);
         }
         let tip = if app.overlay_hide_lyrics { "Show lyrics" } else { "Hide lyrics" };
+        if app.free_mode() && icon_button(ui, &pal, icon::MICROPHONE_SLASH, 18.0, app.s.karaoke, if app.s.karaoke { "Karaoke on (singer reduced)" } else { "Karaoke: reduce the singer" }).clicked() {
+            app.s.karaoke = !app.s.karaoke;
+            app.dirty = true;
+            app.apply_sound();
+        }
         if icon_button(ui, &pal, icon::MICROPHONE_STAGE, 18.0, !app.overlay_hide_lyrics, tip).clicked() {
             app.overlay_hide_lyrics = !app.overlay_hide_lyrics;
         }

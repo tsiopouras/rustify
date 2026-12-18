@@ -9,6 +9,7 @@ mod auth;
 mod config;
 mod data;
 mod discord;
+mod dsp;
 mod free;
 mod history;
 mod local;

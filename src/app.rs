@@ -327,6 +327,7 @@ pub struct App {
     radio_job: Option<Promise<Result<(String, Vec<String>, Vec<FreeTrack>), String>>>,
     /// Your own music files (Free mode), and a scan in progress.
     pub local_files: Vec<FreeTrack>,
+    viz: Vec<f32>,
     pub local_scan: Option<Promise<Vec<FreeTrack>>>,
     /// Saving songs for offline: (done, total, job).
     pub offline_job: Option<(Arc<std::sync::atomic::AtomicUsize>, usize, Promise<usize>)>,
@@ -456,6 +457,7 @@ impl App {
             lfm_token: None,
             radio_job: None,
             local_files: Vec::new(),
+            viz: Vec::new(),
             local_scan: None,
             offline_job: None,
             history_sync: None,
@@ -517,6 +519,7 @@ impl App {
         app.system_media = crate::system_media::SystemMedia::new(cc, &cc.egui_ctx);
         app.taskbar = crate::taskbar::Taskbar::new(cc, &cc.egui_ctx);
         app.rescan_local(&cc.egui_ctx);
+        app.apply_sound();
         app
     }
 
@@ -633,6 +636,13 @@ impl App {
         }));
     }
 
+    /// Hand the Sound settings to the audio engine.
+    pub fn apply_sound(&mut self) {
+        self.local.fx.set(crate::dsp::FxSettings { eq_on: self.s.eq_on, eq: self.s.eq, karaoke: self.s.karaoke });
+        self.local.level = self.s.level_volume;
+        self.local.crossfade = self.s.crossfade_secs;
+    }
+
     /// Scan the music folders again (in the background).
     pub fn rescan_local(&mut self, ctx: &egui::Context) {
         if self.s.music_folders.is_empty() {
@@ -699,6 +709,22 @@ impl App {
             }
             Err(e) => self.toast(e, ToastKind::Error),
         }
+    }
+
+    /// Visualizer levels (0..1 per band), smoothed: quick to rise, slow to fall.
+    pub fn viz_levels(&mut self, bands: usize) -> Vec<f32> {
+        let (samples, rate) = {
+            let v = self.local.fx.viz.lock();
+            (v.latest(1024), v.rate)
+        };
+        let fresh = crate::dsp::spectrum(&samples, rate, bands);
+        if self.viz.len() != bands {
+            self.viz = vec![0.0; bands];
+        }
+        for (old, new) in self.viz.iter_mut().zip(fresh) {
+            *old = if new > *old { *old + (new - *old) * 0.6 } else { *old * 0.85 + new * 0.15 };
+        }
+        self.viz.clone()
     }
 
     pub fn scrobble_accounts(&self) -> crate::scrobble::Accounts {

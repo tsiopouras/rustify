@@ -21,7 +21,15 @@ pub enum Repeat {
     One,
 }
 
-type Loaded = Result<Vec<u8>, String>;
+/// The song's bytes and its volume-levelling gain.
+type Loaded = Result<(Vec<u8>, f32), String>;
+
+/// What plays after the current song: the first "Add to queue" song, or a list position.
+#[derive(Clone, Copy)]
+enum NextUp {
+    Queued,
+    At(usize),
+}
 
 pub struct LocalPlayer {
     sink: Option<rodio::MixerDeviceSink>,
@@ -43,6 +51,19 @@ pub struct LocalPlayer {
     pub format: Option<String>,
     pub errors: Vec<String>,
     pub context: Option<String>,
+    /// Effects shared with the audio thread (EQ, karaoke, visualizer tap).
+    pub fx: Arc<crate::dsp::Shared>,
+    /// Volume levelling and crossfade length (seconds, 0 = off), from Settings.
+    pub level: bool,
+    pub crossfade: u32,
+    /// The current song's fade-out control, length and sample rate.
+    fade: Arc<crate::dsp::FadeOut>,
+    total: Option<Duration>,
+    rate: u32,
+    /// The next song, fetched early for a crossfade.
+    preload: Option<(NextUp, FreeTrack, Promise<Loaded>)>,
+    /// The previous song while it fades out.
+    fading: Option<(rodio::Player, std::time::Instant)>,
 }
 
 impl LocalPlayer {
@@ -64,7 +85,55 @@ impl LocalPlayer {
             format: None,
             errors: Vec::new(),
             context: None,
+            fx: Arc::new(crate::dsp::Shared::default()),
+            level: false,
+            crossfade: 0,
+            fade: crate::dsp::FadeOut::new(),
+            total: None,
+            rate: 44_100,
+            preload: None,
+            fading: None,
         }
+    }
+
+    fn fetch(shield: &Arc<Shield>, ctx: &egui::Context, t: FreeTrack, level: bool) -> Promise<Loaded> {
+        let shield = shield.clone();
+        spawn(ctx, move || {
+            let bytes = free::fetch_audio(&shield, &t)?;
+            let gain = if level { crate::dsp::level_gain(&bytes) } else { 1.0 };
+            Ok((bytes, gain))
+        })
+    }
+
+    /// Decode a song and wrap it in the effects chain; describes the format for the audio card.
+    fn prepare(&mut self, bytes: Vec<u8>, gain: f32, fade_in: Duration) -> Result<crate::dsp::Fx<rodio::Decoder<Cursor<Vec<u8>>>>, String> {
+        let dec = rodio::Decoder::new(Cursor::new(bytes)).map_err(|e| format!("Couldn't decode this song ({e})."))?;
+        let ch = dec.channels().get();
+        self.rate = dec.sample_rate().get();
+        self.total = dec.total_duration();
+        let khz = self.rate as f32 / 1000.0;
+        let (codec, lossless) = match self.current.as_ref() {
+            Some(t) if t.source == free::Source::Local => (crate::localfiles::codec(&t.id), crate::localfiles::is_lossless(&t.id)),
+            Some(t) if t.source == free::Source::YouTube => ("AAC".into(), false),
+            _ => ("MP3".into(), false),
+        };
+        let tail = if lossless { " · lossless" } else { "" };
+        self.format = Some(format!("{codec} · {khz:.1} kHz · {}{tail}", if ch >= 2 { "stereo" } else { "mono" }));
+        self.fade = crate::dsp::FadeOut::new();
+        Ok(crate::dsp::Fx::new(dec, self.fx.clone(), gain, fade_in, self.fade.clone()))
+    }
+
+    fn peek_next(&self) -> Option<(NextUp, FreeTrack)> {
+        if self.repeat == Repeat::One {
+            return None;
+        }
+        if let Some(t) = self.up_next.first() {
+            return Some((NextUp::Queued, t.clone()));
+        }
+        let p = self.pos?;
+        let n = self.order.len();
+        let np = if p + 1 < n { p + 1 } else if self.repeat == Repeat::All && n > 0 { 0 } else { return None };
+        Some((NextUp::At(np), self.list[self.order[np]].clone()))
     }
 
     fn ensure_output(&mut self) -> bool {
@@ -95,6 +164,8 @@ impl LocalPlayer {
         self.wants_play = false;
         self.loading = None;
         self.current = None;
+        self.preload = None;
+        self.fading = None;
     }
 
     pub fn current(&self) -> Option<&FreeTrack> {
@@ -146,14 +217,14 @@ impl LocalPlayer {
         if let Some(p) = &self.player {
             p.clear();
         }
+        // A manual change ends any crossfade in progress.
+        self.preload = None;
+        self.fading = None;
         self.generation += 1;
         self.format = None;
         self.current = Some(t.clone());
         self.wants_play = true;
-        let shield = shield.clone();
-        self.loading = Some((self.generation, spawn(ctx, move || {
-            free::fetch_audio(&shield, &t)
-        })));
+        self.loading = Some((self.generation, Self::fetch(shield, ctx, t, self.level)));
     }
 
     /// Advance; `auto` is true when the previous song simply ended.
@@ -261,18 +332,8 @@ impl LocalPlayer {
                 self.loading = None;
                 if job == self.generation {
                     changed = true;
-                    match result.and_then(|bytes| rodio::Decoder::new(Cursor::new(bytes)).map_err(|e| format!("Couldn't decode this song ({e}).")))
-                    {
+                    match result.and_then(|(bytes, gain)| self.prepare(bytes, gain, Duration::ZERO)) {
                         Ok(dec) => {
-                            let ch = dec.channels().get();
-                            let khz = dec.sample_rate().get() as f32 / 1000.0;
-                            let (codec, lossless) = match self.current.as_ref() {
-                                Some(t) if t.source == free::Source::Local => (crate::localfiles::codec(&t.id), crate::localfiles::is_lossless(&t.id)),
-                                Some(t) if t.source == free::Source::YouTube => ("AAC".into(), false),
-                                _ => ("MP3".into(), false),
-                            };
-                            let tail = if lossless { " · lossless" } else { "" };
-                            self.format = Some(format!("{codec} · {khz:.1} kHz · {}{tail}", if ch >= 2 { "stereo" } else { "mono" }));
                             self.set_volume(self.volume);
                             if let Some(pl) = &self.player {
                                 pl.append(dec);
@@ -294,6 +355,7 @@ impl LocalPlayer {
                 ctx.request_repaint_after(Duration::from_millis(100));
             }
         }
+        changed |= self.tick_crossfade(ctx, shield);
         // Song finished on its own → next.
         if self.wants_play && self.loading.is_none() && self.current.is_some() {
             if let Some(p) = &self.player {
@@ -304,6 +366,72 @@ impl LocalPlayer {
             }
         }
         changed
+    }
+
+    /// Crossfade: fetch the next song a little early, then start it fading in on a second
+    /// player while this one fades out. Returns true when the song changed.
+    fn tick_crossfade(&mut self, ctx: &egui::Context, shield: &Arc<Shield>) -> bool {
+        if self.fading.as_ref().is_some_and(|(_, at)| at.elapsed() > Duration::from_secs(self.crossfade as u64 + 1)) {
+            self.fading = None;
+        }
+        if self.crossfade == 0 || !self.wants_play || self.loading.is_some() || self.player.as_ref().is_none_or(|p| p.empty()) {
+            return false;
+        }
+        let total = self.total.map(|d| d.as_millis() as u64).or(self.current.as_ref().map(|t| t.duration_ms)).unwrap_or(0);
+        let cf = self.crossfade as u64 * 1000;
+        let pos = self.progress_ms();
+        if total < cf * 3 || pos > total {
+            return false; // too short to crossfade
+        }
+        let left = total - pos;
+        if self.preload.is_none() && left <= cf + 8_000 {
+            if let Some((nx, t)) = self.peek_next() {
+                let p = Self::fetch(shield, ctx, t.clone(), self.level);
+                self.preload = Some((nx, t, p));
+            }
+        }
+        if left > cf {
+            ctx.request_repaint_after(Duration::from_millis(250));
+            return false;
+        }
+        let Some((nx, t, p)) = self.preload.take() else { return false };
+        let Some(Ok((bytes, gain))) = p.ready().cloned() else {
+            // Not downloaded in time: keep waiting; the normal change happens at the end.
+            if p.ready().is_none() {
+                self.preload = Some((nx, t, p));
+            }
+            return false;
+        };
+        let Some(sink) = &self.sink else { return false };
+        // Fade the current song out from here…
+        self.fade.start.store((pos as f64 / 1000.0 * self.rate as f64) as u64, std::sync::atomic::Ordering::Relaxed);
+        self.fade.len.store((self.crossfade as u64) * self.rate as u64, std::sync::atomic::Ordering::Relaxed);
+        let old = self.player.take();
+        let next = rodio::Player::connect_new(sink.mixer());
+        match nx {
+            NextUp::Queued => {
+                if !self.up_next.is_empty() {
+                    self.up_next.remove(0);
+                }
+            }
+            NextUp::At(i) => self.pos = Some(i),
+        }
+        self.current = Some(t);
+        // …while the next one fades in on its own player.
+        match self.prepare(bytes, gain, Duration::from_secs(self.crossfade as u64)) {
+            Ok(src) => {
+                next.append(src);
+                next.play();
+                self.player = Some(next);
+                self.set_volume(self.volume);
+                self.fading = old.map(|o| (o, std::time::Instant::now()));
+            }
+            Err(e) => {
+                self.player = old;
+                self.errors.push(e);
+            }
+        }
+        true
     }
 
     /// Spotify-shaped state for the shared player UI.

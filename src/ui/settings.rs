@@ -418,6 +418,69 @@ pub fn settings(app: &mut App, ui: &mut Ui) {
         });
     });
 
+    // Sound
+    section(ui, &pal, icon::SLIDERS_HORIZONTAL, "Sound", |ui| {
+        ui.label(RichText::new("For everything Rustify plays itself: Free mode, the YouTube bridge and your files. (Spotify's own player handles Spotify audio.)").color(pal.text_dim));
+        ui.add_space(8.0);
+        let mut changed = false;
+        let mut eq_on = app.s.eq_on;
+        if switch_row(ui, &pal, "Equalizer", "Shape the sound with 10 bands, or pick a preset.", &mut eq_on) {
+            app.s.eq_on = eq_on;
+            changed = true;
+        }
+        if app.s.eq_on {
+            ui.horizontal_wrapped(|ui| {
+                for (name, gains) in crate::dsp::PRESETS {
+                    if chip(ui, &pal, name, app.s.eq == gains).clicked() {
+                        app.s.eq = gains;
+                        changed = true;
+                    }
+                }
+            });
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().slider_width = 110.0;
+                for (i, hz) in crate::dsp::BANDS.iter().enumerate() {
+                    ui.vertical(|ui| {
+                        ui.set_width(52.0);
+                        let r = ui.add(egui::Slider::new(&mut app.s.eq[i], -12.0..=12.0).vertical().step_by(0.5).show_value(false));
+                        changed |= r.changed();
+                        let label = if *hz >= 1000.0 { format!("{}k", hz / 1000.0) } else { format!("{hz}") };
+                        ui.label(RichText::new(label).size(11.5).color(pal.text_dim));
+                        ui.label(RichText::new(format!("{:+.0}", app.s.eq[i])).size(11.0).color(pal.text_faint));
+                    });
+                }
+            });
+            ui.add_space(6.0);
+        }
+        let mut level = app.s.level_volume;
+        if switch_row(ui, &pal, "Volume levelling", "Plays every song at a similar loudness, so nothing jumps out.", &mut level) {
+            app.s.level_volume = level;
+            changed = true;
+        }
+        let mut cf = app.s.crossfade_secs;
+        row(ui, &pal, "Crossfade", "Blend the end of one song into the start of the next.", |ui| {
+            if ui.add(egui::Slider::new(&mut cf, 0..=12).suffix(" s")).changed() {
+                changed = true;
+            }
+        });
+        app.s.crossfade_secs = cf;
+        let mut karaoke = app.s.karaoke;
+        if switch_row(ui, &pal, "Karaoke", "Reduces the lead singer (works on most studio songs). Also in the full-screen player.", &mut karaoke) {
+            app.s.karaoke = karaoke;
+            changed = true;
+        }
+        let mut viz = app.s.visualizer;
+        if switch_row(ui, &pal, "Visualizer", "Bars that move with the music in the full-screen player.", &mut viz) {
+            app.s.visualizer = viz;
+            changed = true;
+        }
+        if changed {
+            app.dirty = true;
+            app.apply_sound();
+        }
+    });
+
     // Scrobbling
     section(ui, &pal, icon::CHART_LINE_UP, "Scrobbling", |ui| {
         ui.label(RichText::new("Send what you play to ListenBrainz or Last.fm: “now playing”, then a scrobble after half the song (or 4 minutes). Works in every mode.").color(pal.text_dim));

@@ -37,7 +37,7 @@ Rustify is a desktop music player for your **real Spotify account**, written ent
 | | **Rustify** | **Official Spotify desktop app** |
 |---|---|---|
 | **UI technology** | Native Rust + egui, drawn with OpenGL. Spotify's official player runs hidden in the Edge engine that comes with Windows | Chromium Embedded Framework (a full browser engine) |
-| **Download** | One ~16 MB `.exe`, no installer | Installer plus a bundled browser runtime |
+| **Download** | One ~19 MB `.exe`, no installer | Installer plus a bundled browser runtime |
 | **Memory** | **10× less** than the Spotify app in our side-by-side test | Several Chromium processes |
 | **CPU** | **63% less** than the Spotify app in our side-by-side test. Redraws about once a second when paused, and every few seconds while minimised | — |
 | **Lyrics** | Synced, word-by-word sweep, full screen over the cover's colours, select and copy | Synced lyrics (Spotify's own catalogue) |
@@ -61,6 +61,15 @@ Rustify is a desktop music player for your **real Spotify account**, written ent
   - Animated instrumental breaks and a timing offset.
   - A live lyrics card in Now Playing, and a full-screen view with cover, controls and lyrics over a moving background painted from the cover's colours.
 - **Mini player**: a compact bar or a large-artwork card, pin on top, live lyric line, scroll to change the volume.
+- **Rustify Rewind**: your year in music as a story, with minutes, top songs, artists, albums and genres, new artists, your biggest day, streaks, a listening personality, and a summary card you can save as an image. It drops each year on the same day as Spotify Wrapped.
+- **Stats, any time**: minutes, top songs, artists and albums, and when you listen, for the last 7 days, 30 days, this year or all time. Kept only on your PC.
+- **Smart playlists**: playlists that fill themselves from rules, such as "On repeat", "Forgotten favourites" or "Recently added", or your own.
+- **Song radio**: start a radio from any song, using its artist and the artists you play alongside them.
+- **Your own music files**: point Rustify at your music folders and it plays them itself, including **lossless FLAC, WAV and ALAC**, with tags and covers.
+- **Sound**: a 10-band equalizer with presets, volume levelling, crossfade, karaoke (singer reduced) and a live visualizer. These apply to everything Rustify plays itself.
+- **Offline**: save Free-mode and YouTube-bridge songs, or whole playlists, to play without internet.
+- **Scrobbling** to ListenBrainz and Last.fm.
+- **Feels native on Windows**: song, cover and controls in the volume popup and on the lock screen, plus previous/play/next buttons on the taskbar thumbnail.
 - **Free mode (no Premium needed)**: full-length songs from [Audius](https://audius.co), streamed and played by Rustify itself. Playlists and Liked Songs are stored on your computer. Full songs only, never previews.
 - **YouTube bridge (optional, personal use):** with your own [yt-dlp](https://github.com/yt-dlp/yt-dlp), Free mode also searches and plays YouTube, and YouTube / YouTube Music playlists import as they are. It's off by default, yt-dlp isn't bundled, and YouTube's terms don't allow downloading.
 - **Import playlists** from Spotify, Apple Music, YouTube Music, SoundCloud, Deezer, Audius, Amazon Music or any CSV / song list: pick the app, then paste a link or drop a CSV file.

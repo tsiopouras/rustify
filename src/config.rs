@@ -295,6 +295,13 @@ pub struct Settings {
     pub smart_playlists: Vec<crate::smart::SmartPlaylist>,
     /// Folders scanned for your own music files (Free mode).
     pub music_folders: Vec<String>,
+    /// Sound (Free mode, YouTube bridge, your files).
+    pub eq_on: bool,
+    pub eq: [f32; 10],
+    pub level_volume: bool,
+    pub crossfade_secs: u32,
+    pub karaoke: bool,
+    pub visualizer: bool,
 }
 
 impl Default for Settings {
@@ -346,6 +353,12 @@ impl Default for Settings {
             lastfm_user: String::new(),
             smart_playlists: Vec::new(),
             music_folders: Vec::new(),
+            eq_on: false,
+            eq: [0.0; 10],
+            level_volume: true,
+            crossfade_secs: 0,
+            karaoke: false,
+            visualizer: true,
         }
     }
 }
