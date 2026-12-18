@@ -355,6 +355,87 @@ pub fn settings(app: &mut App, ui: &mut Ui) {
         });
     });
 
+    // Scrobbling
+    section(ui, &pal, icon::CHART_LINE_UP, "Scrobbling", |ui| {
+        ui.label(RichText::new("Send what you play to ListenBrainz or Last.fm: “now playing”, then a scrobble after half the song (or 4 minutes). Works in every mode.").color(pal.text_dim));
+        ui.add_space(8.0);
+        let ctx = ui.ctx().clone();
+        // ListenBrainz: a user token from listenbrainz.org/settings.
+        if app.s.listenbrainz_user.is_empty() {
+            let buf_id = egui::Id::unique("lb_token_edit");
+            let mut tok = ui.ctx().data(|d| d.get_temp::<String>(buf_id)).unwrap_or_default();
+            let busy = app.lb_check.is_some();
+            let mut connect = false;
+            row(ui, &pal, "ListenBrainz", "Paste your user token from listenbrainz.org → Settings.", |ui| {
+                if busy {
+                    ui.spinner();
+                } else if pill(ui, &pal, "Connect", true).clicked() && !tok.trim().is_empty() {
+                    connect = true;
+                }
+                ui.add(egui::TextEdit::singleline(&mut tok).hint_text("User token").password(true).desired_width(220.0));
+            });
+            ui.ctx().data_mut(|d| d.insert_temp(buf_id, tok.clone()));
+            if connect {
+                let t = tok.trim().to_string();
+                app.s.listenbrainz_token = t.clone();
+                let shield = app.shield.clone();
+                app.lb_check = Some(spawn(&ctx, move || crate::scrobble::listenbrainz_user(&shield, &t)));
+            }
+        } else {
+            let user = app.s.listenbrainz_user.clone();
+            row(ui, &pal, "ListenBrainz", &format!("Scrobbling as {user}."), |ui| {
+                if pill(ui, &pal, "Disconnect", false).clicked() {
+                    app.s.listenbrainz_token.clear();
+                    app.s.listenbrainz_user.clear();
+                    app.dirty = true;
+                }
+            });
+        }
+        // Last.fm: the user's own free API account (key + secret), then approval in the browser.
+        if app.s.lastfm_session.is_empty() {
+            row(ui, &pal, "Last.fm", "Create a free API account (any name), then paste its API key and shared secret.", |ui| {
+                if link_label(ui, &pal, "Create API account", theme::semibold(12.5), pal.accent_mid()).clicked() {
+                    app.act(Action::OpenExternal("https://www.last.fm/api/account/create".into()));
+                }
+            });
+            let mut changed = false;
+            ui.horizontal(|ui| {
+                changed |= ui.add(egui::TextEdit::singleline(&mut app.s.lastfm_key).hint_text("API key").desired_width(260.0)).changed();
+                changed |= ui.add(egui::TextEdit::singleline(&mut app.s.lastfm_secret).hint_text("Shared secret").password(true).desired_width(260.0)).changed();
+            });
+            if changed {
+                app.dirty = true;
+            }
+            ui.add_space(6.0);
+            let ready = !app.s.lastfm_key.trim().is_empty() && !app.s.lastfm_secret.trim().is_empty();
+            ui.horizontal(|ui| {
+                if app.lfm_step.is_some() {
+                    ui.spinner();
+                    return;
+                }
+                let (key, secret, shield) = (app.s.lastfm_key.trim().to_string(), app.s.lastfm_secret.trim().to_string(), app.shield.clone());
+                if ui.add_enabled_ui(ready, |ui| pill(ui, &pal, "Connect Last.fm", app.lfm_token.is_none())).inner.clicked() {
+                    app.lfm_step = Some((false, spawn(&ctx, move || crate::scrobble::lastfm_begin(&shield, &key, &secret))));
+                } else if let Some(token) = app.lfm_token.clone() {
+                    ui.label(RichText::new("Approve Rustify on the Last.fm page, then:").color(pal.text_dim));
+                    let (key, secret, shield) = (app.s.lastfm_key.trim().to_string(), app.s.lastfm_secret.trim().to_string(), app.shield.clone());
+                    if pill(ui, &pal, "I've approved it", true).clicked() {
+                        app.lfm_step = Some((true, spawn(&ctx, move || crate::scrobble::lastfm_finish(&shield, &key, &secret, &token))));
+                    }
+                }
+            });
+        } else {
+            let user = app.s.lastfm_user.clone();
+            row(ui, &pal, "Last.fm", &format!("Scrobbling as {user}."), |ui| {
+                if pill(ui, &pal, "Disconnect", false).clicked() {
+                    app.s.lastfm_session.clear();
+                    app.s.lastfm_user.clear();
+                    app.dirty = true;
+                }
+            });
+        }
+    });
+
     // Audio quality
     section(ui, &pal, icon::WAVEFORM, "Audio quality", |ui| {
         ui.add(egui::Label::new(RichText::new(

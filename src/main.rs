@@ -15,6 +15,7 @@ mod local;
 mod lyrics;
 mod net;
 mod player;
+mod scrobble;
 mod startup;
 mod system_media;
 mod taskbar;

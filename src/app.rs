@@ -312,7 +312,13 @@ pub struct App {
     /// Listening history (this PC only), for Stats and Rustify Rewind.
     pub history: crate::history::History,
     /// The play being listened to now: what it is, and when time was last added.
-    listening: Option<(crate::history::Play, Instant)>,
+    /// (the play, when time was last added, the song's length)
+    listening: Option<(crate::history::Play, Instant, u64)>,
+    scrobbler: crate::scrobble::Scrobbler,
+    /// Connecting a scrobbling service: ListenBrainz token check, Last.fm token / session.
+    pub lb_check: Option<Promise<Result<String, String>>>,
+    pub lfm_step: Option<(bool, Promise<Result<(String, String), String>>)>,
+    pub lfm_token: Option<String>,
     history_sync: Option<Promise<ApiResult<crate::api::Page<crate::api::PlayHistory>>>>,
     history_synced_at: Option<Instant>,
     pub stats_range: usize,
@@ -378,6 +384,7 @@ impl App {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
         let s = Settings::load();
         let shield = Shield::new(s.shield.clone(), s.lyrics_enabled);
+        let scrobble_shield = shield.clone();
         theme::install_fonts(&cc.egui_ctx);
         egui_extras::install_image_loaders(&cc.egui_ctx);
         cc.egui_ctx.add_bytes_loader(Arc::new(net::ArtLoader::new(shield.clone())));
@@ -432,6 +439,10 @@ impl App {
             ytdlp_found: None,
             history: crate::history::History::load(),
             listening: None,
+            scrobbler: crate::scrobble::Scrobbler::start(scrobble_shield),
+            lb_check: None,
+            lfm_step: None,
+            lfm_token: None,
             history_sync: None,
             history_synced_at: None,
             stats_range: 2,
@@ -555,6 +566,53 @@ impl App {
         self.auth_error = reason;
     }
 
+    pub fn scrobble_accounts(&self) -> crate::scrobble::Accounts {
+        crate::scrobble::Accounts {
+            listenbrainz_token: self.s.listenbrainz_token.clone(),
+            lastfm_key: self.s.lastfm_key.clone(),
+            lastfm_secret: self.s.lastfm_secret.clone(),
+            lastfm_session: self.s.lastfm_session.clone(),
+        }
+    }
+
+    /// Finish connecting ListenBrainz / Last.fm, and report scrobbling problems.
+    fn tick_scrobbling(&mut self) {
+        if let Some(e) = self.scrobbler.errors.try_iter().last() {
+            self.toast(e, ToastKind::Info);
+        }
+        if let Some(r) = self.lb_check.as_ref().and_then(|p| p.ready()).cloned() {
+            self.lb_check = None;
+            match r {
+                Ok(user) => {
+                    self.s.listenbrainz_user = user.clone();
+                    self.dirty = true;
+                    self.toast(format!("Scrobbling to ListenBrainz as {user}"), ToastKind::Success);
+                }
+                Err(e) => {
+                    self.s.listenbrainz_token.clear();
+                    self.toast(e, ToastKind::Error);
+                }
+            }
+        }
+        if let Some((finish, r)) = self.lfm_step.as_ref().and_then(|(f, p)| p.ready().map(|r| (*f, r.clone()))) {
+            self.lfm_step = None;
+            match (finish, r) {
+                (false, Ok((token, url))) => {
+                    self.lfm_token = Some(token);
+                    self.act(Action::OpenExternal(url));
+                }
+                (true, Ok((session, user))) => {
+                    self.s.lastfm_session = session;
+                    self.s.lastfm_user = user.clone();
+                    self.lfm_token = None;
+                    self.dirty = true;
+                    self.toast(format!("Scrobbling to Last.fm as {user}"), ToastKind::Success);
+                }
+                (_, Err(e)) => self.toast(e, ToastKind::Error),
+            }
+        }
+    }
+
     /// Keep Windows' media controls in step, and act on their buttons.
     fn tick_system_media(&mut self) {
         if let Some(tb) = self.taskbar.as_mut() {
@@ -596,7 +654,7 @@ impl App {
     /// Count listening time for the current item; a finished item becomes a play in the history.
     fn track_listening(&mut self) {
         let uri = self.player.current_uri().to_string();
-        if self.listening.as_ref().is_some_and(|(p, _)| p.uri != uri) {
+        if self.listening.as_ref().is_some_and(|(p, _, _)| p.uri != uri) {
             self.finish_listening();
         }
         let playing = self.player.is_playing();
@@ -620,10 +678,14 @@ impl App {
                     source: source.into(),
                     podcast: t.is_episode(),
                 };
-                self.listening = Some((play, Instant::now()));
+                if !play.podcast && !play.artist.is_empty() {
+                    let song = crate::scrobble::Song { artist: play.artist.clone(), title: play.title.clone(), album: play.album.clone(), duration_ms: t.duration_ms };
+                    self.scrobbler.now_playing(&self.scrobble_accounts(), song);
+                }
+                self.listening = Some((play, Instant::now(), t.duration_ms));
             }
         }
-        if let Some((play, last)) = self.listening.as_mut() {
+        if let Some((play, last, _)) = self.listening.as_mut() {
             // Gaps (a sleeping PC) never count as listening.
             if playing {
                 play.ms += last.elapsed().min(Duration::from_secs(5)).as_millis() as u64;
@@ -633,7 +695,11 @@ impl App {
     }
 
     fn finish_listening(&mut self) {
-        if let Some((play, _)) = self.listening.take() {
+        if let Some((play, _, dur)) = self.listening.take() {
+            if !play.podcast && !play.artist.is_empty() && crate::scrobble::counts(play.ms, dur) {
+                let song = crate::scrobble::Song { artist: play.artist.clone(), title: play.title.clone(), album: play.album.clone(), duration_ms: dur };
+                self.scrobbler.scrobble(&self.scrobble_accounts(), song, play.ts);
+            }
             self.history.add(play);
         }
     }
@@ -1214,6 +1280,7 @@ impl App {
 
         self.track_listening();
         self.tick_system_media();
+        self.tick_scrobbling();
         if self.free_mode() {
             self.tick_free(ctx);
         } else if let Some(sp) = self.sp.clone() {

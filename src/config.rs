@@ -285,6 +285,13 @@ pub struct Settings {
     pub ytdlp_path: String,
     /// The latest year whose Rustify Rewind has been opened (hides the Home banner).
     pub rewind_seen: i32,
+    /// Scrobbling (empty = not connected).
+    pub listenbrainz_token: String,
+    pub listenbrainz_user: String,
+    pub lastfm_key: String,
+    pub lastfm_secret: String,
+    pub lastfm_session: String,
+    pub lastfm_user: String,
 }
 
 impl Default for Settings {
@@ -328,6 +335,12 @@ impl Default for Settings {
             youtube_bridge: false,
             ytdlp_path: String::new(),
             rewind_seen: 0,
+            listenbrainz_token: String::new(),
+            listenbrainz_user: String::new(),
+            lastfm_key: String::new(),
+            lastfm_secret: String::new(),
+            lastfm_session: String::new(),
+            lastfm_user: String::new(),
         }
     }
 }

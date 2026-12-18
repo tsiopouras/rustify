@@ -170,6 +170,12 @@ class H(BaseHTTPRequestHandler):
             if os.path.exists(f):
                 return self.send(200, raw=open(f, "rb").read(), ctype="audio/mpeg")
             return self.send(404, {})
+        if p == "/lb/1/validate-token":
+            ok = self.headers.get("Authorization") == "Token good-token"
+            return self.send(200, {"valid": ok, "user_name": "trampis" if ok else None})
+        if p == "/lb/1/submit-listens":
+            sys.stderr.write("LB " + body.decode() + "\n")
+            return self.send(200, {"status": "ok"})
         if p.startswith("/audius/v1"):
             ap = p[len("/audius/v1"):]
             qq = q.get("query", [""])[0].lower()

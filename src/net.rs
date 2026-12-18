@@ -38,6 +38,8 @@ pub enum HostKind {
     Artwork,
     Lyrics,
     FreeMusic,
+    /// ListenBrainz / Last.fm, only once you connect them.
+    Scrobbling,
     AdOrTracker,
     Unknown,
 }
@@ -48,6 +50,7 @@ impl HostKind {
             HostKind::Spotify => "Spotify API",
             HostKind::Artwork => "Artwork",
             HostKind::Lyrics => "Lyrics",
+            HostKind::Scrobbling => "Scrobbling",
             HostKind::FreeMusic => "Music services",
             HostKind::AdOrTracker => "Ads & tracking",
             HostKind::Unknown => "Other",
@@ -128,6 +131,7 @@ pub fn classify(host: &str) -> HostKind {
     match host {
         "api.spotify.com" | "accounts.spotify.com" | "open.spotify.com" | "127.0.0.1" | "localhost" => HostKind::Spotify,
         "lrclib.net" => HostKind::Lyrics,
+        "api.listenbrainz.org" | "ws.audioscrobbler.com" => HostKind::Scrobbling,
         h if h == "audius.co"
             || h.ends_with(".audius.co")
             || h == "api.deezer.com"
@@ -243,7 +247,7 @@ impl Shield {
             HostKind::Artwork => Ok(()),
             HostKind::Lyrics if !*self.lyrics_enabled.read() => Err("lyrics are off"),
             HostKind::Lyrics => Ok(()),
-            HostKind::FreeMusic => Ok(()),
+            HostKind::FreeMusic | HostKind::Scrobbling => Ok(()),
             HostKind::Unknown if s.strict => Err("not needed by Rustify (strict mode)"),
             HostKind::Unknown => Ok(()),
         }
