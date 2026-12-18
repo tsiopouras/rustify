@@ -5,6 +5,7 @@ use super::shell::{liked_art, LibEntry};
 use super::widgets::*;
 use crate::api::*;
 use crate::app::*;
+use crate::config::TrackSort;
 use crate::data::{spawn, Pager};
 use crate::player::{fmt_ms, fmt_total};
 use crate::theme::{self, with_alpha};
@@ -99,7 +100,8 @@ pub fn track_table(app: &mut App, ui: &mut Ui, rows: &[Row], ctx: &ListCtx) -> b
         let rect = Rect::from_min_size(Pos2::new(list_rect.left(), list_rect.top() + i as f32 * row_h), Vec2::new(width, row_h));
         let id = Id::unique(("row", &t.uri, row.index, ctx.context_uri.as_deref().unwrap_or("")));
         let resp = ui.interact(rect, id, Sense::click());
-        let hover = anim(ui, id.with("h"), resp.hovered() || resp.context_menu_opened());
+        // Geometric hover: links, heart and "…" sit on top of the row and would otherwise steal it.
+        let hover = anim(ui, id.with("h"), ui.rect_contains_pointer(rect) || resp.context_menu_opened());
         let is_current = !current.is_empty() && t.uri == current;
         let unavailable = t.unavailable();
         let p = ui.painter();
@@ -147,6 +149,8 @@ pub fn track_table(app: &mut App, ui: &mut Ui, rows: &[Row], ctx: &ListCtx) -> b
         tc.vertical(|ui| {
             ui.set_max_width(title_rect_w - if ctx.hide_art { 10.0 } else { row_h + 6.0 });
             ui.spacing_mut().item_spacing.y = 2.0;
+            // Centre the two text lines (title ≈ 18 px, artists ≈ 17 px, 2 px gap) in the row.
+            ui.add_space(((row_h - 37.0) / 2.0).max(0.0));
             let tcol = if is_current { pal.accent_mid() } else { pal.text };
             ui.add(egui::Label::new(RichText::new(&t.name).font(theme::medium(14.5)).color(tcol)).truncate().selectable(false));
             ui.horizontal(|ui| {
@@ -159,6 +163,10 @@ pub fn track_table(app: &mut App, ui: &mut Ui, rows: &[Row], ctx: &ListCtx) -> b
                     badge(ui, &pal, "LOCAL");
                     ui.add_space(6.0);
                 }
+                if t.preview {
+                    badge(ui, &pal, "PREVIEW");
+                    ui.add_space(6.0);
+                }
                 if t.artists.is_empty() {
                     let sub = if t.is_episode() && !t.release_date.is_empty() { format!("{} • {}", t.artist_line(), t.release_date) } else { t.artist_line() };
                     ui.add(egui::Label::new(RichText::new(sub).font(theme::regular(13.0)).color(pal.text_dim)).truncate());
@@ -168,7 +176,10 @@ pub fn track_table(app: &mut App, ui: &mut Ui, rows: &[Row], ctx: &ListCtx) -> b
                         ui.label(RichText::new(", ").font(theme::regular(13.0)).color(pal.text_dim));
                     }
                     let col = theme::lerp_color(pal.text_dim, pal.text, hover * 0.4);
-                    if link_label(ui, &pal, &a.name, theme::regular(13.0), col).clicked() && !a.id.is_empty() {
+                    if a.id.is_empty() {
+                        // No artist page (e.g. Free mode): plain text, so clicks reach the row.
+                        ui.add(egui::Label::new(RichText::new(&a.name).font(theme::regular(13.0)).color(col)).truncate().selectable(false));
+                    } else if link_label(ui, &pal, &a.name, theme::regular(13.0), col).clicked() {
                         app.act(Action::Nav(Route::Artist(a.id.clone())));
                         engaged = true;
                     }
@@ -180,8 +191,10 @@ pub fn track_table(app: &mut App, ui: &mut Ui, rows: &[Row], ctx: &ListCtx) -> b
             let arect = Rect::from_min_size(Pos2::new(irect.right() + title_w + 8.0, rect.top()), Vec2::new(album_w - 16.0, row_h));
             let mut ac = c.new_child(UiBuilder::new().max_rect(arect).layout(Layout::left_to_right(Align::Center)));
             let album = t.album.as_ref().or(ctx.album.as_ref());
-            if let Some(a) = album {
-                if link_label(&mut ac, &pal, &a.name, theme::regular(13.5), pal.text_dim).clicked() && !a.id.is_empty() {
+            if let Some(a) = album.filter(|a| a.id.is_empty()) {
+                ac.add(egui::Label::new(RichText::new(&a.name).font(theme::regular(13.5)).color(pal.text_dim)).truncate());
+            } else if let Some(a) = album {
+                if link_label(&mut ac, &pal, &a.name, theme::regular(13.5), pal.text_dim).clicked() {
                     app.act(Action::Nav(Route::Album(a.id.clone())));
                     engaged = true;
                 }
@@ -284,12 +297,15 @@ pub fn track_menu(app: &mut App, ui: &mut Ui, t: &Track, ctx: Option<&ListCtx>) 
                 ui.close();
             }
             ui.separator();
-            let own: Vec<(String, String)> = app
-                .store
-                .playlists
-                .as_ref()
-                .map(|p| p.lock().items.iter().filter(|pl| app.owns(pl)).map(|pl| (pl.id.clone(), pl.name.clone())).collect())
-                .unwrap_or_default();
+            let own: Vec<(String, String)> = if app.free_mode() {
+                app.free_lib.playlists.iter().map(|p| (p.id.clone(), p.name.clone())).collect()
+            } else {
+                app.store
+                    .playlists
+                    .as_ref()
+                    .map(|p| p.lock().items.iter().filter(|pl| app.owns(pl)).map(|pl| (pl.id.clone(), pl.name.clone())).collect())
+                    .unwrap_or_default()
+            };
             egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
                 for (id, name) in own {
                     if ui.add(egui::Button::new(RichText::new(&name).size(13.5)).frame_when_inactive(false).min_size(Vec2::new(220.0, 28.0))).clicked() {
@@ -337,7 +353,14 @@ pub fn track_menu(app: &mut App, ui: &mut Ui, t: &Track, ctx: Option<&ListCtx>) 
         app.act(Action::CopyLink(t.uri.clone()));
         ui.close();
     }
-    if menu_item(ui, icon::SPOTIFY_LOGO, "Open in Spotify").clicked() {
+    let open_label = if t.uri.starts_with("audius:") {
+        "Open on Audius"
+    } else if t.uri.starts_with("deezer:") {
+        "Open on Deezer"
+    } else {
+        "Open in Spotify"
+    };
+    if menu_item(ui, icon::ARROW_SQUARE_OUT, open_label).clicked() {
         app.act(Action::OpenExternal(t.uri.clone()));
         ui.close();
     }
@@ -363,7 +386,7 @@ fn header(app: &mut App, ui: &mut Ui, h: Header) {
     let t = (app.route_at.elapsed().as_secs_f32() / 0.35).min(1.0);
     let ease = 1.0 - (1.0 - t).powi(3);
     if t < 1.0 && app.s.animations {
-        app.wants_anim = true;
+        app.wants_fast = true;
     }
     let scale = if app.s.animations { 0.92 + 0.08 * ease } else { 1.0 };
     let size = if ui.available_width() > 900.0 { 228.0 } else { 180.0 };
@@ -418,6 +441,8 @@ struct Actions<'a> {
     route: Route,
     title: &'a str,
     follow_label: Option<(&'a str, &'a str)>,
+    /// Offer song sorting for this list (stored per URI).
+    sortable: bool,
 }
 
 fn action_bar(app: &mut App, ui: &mut Ui, a: Actions) {
@@ -474,9 +499,53 @@ fn action_bar(app: &mut App, ui: &mut Ui, a: Actions) {
         });
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             search_field(ui, &pal, &mut app.collection_filter, "Search in list", 200.0, Id::unique("coll_filter"));
+            if a.sortable {
+                let key = a.uri.to_string();
+                let mut sort = app.s.track_sorts.get(&key).copied().unwrap_or_default();
+                let before = sort;
+                egui::ComboBox::from_id_salt(("track_sort", &key))
+                    .selected_text(RichText::new(format!("{}  {}", icon::SORT_ASCENDING, sort.name())).color(pal.text_dim))
+                    .width(160.0)
+                    .show_ui(ui, |ui| {
+                        for s in TrackSort::ALL {
+                            ui.selectable_value(&mut sort, s, s.name());
+                        }
+                    });
+                if sort != before {
+                    if sort == TrackSort::Custom {
+                        app.s.track_sorts.remove(&key);
+                    } else {
+                        app.s.track_sorts.insert(key, sort);
+                    }
+                    app.dirty = true;
+                }
+            }
         });
     });
     ui.add_space(12.0);
+}
+
+/// Apply the user's chosen order. A sorted list plays in the order shown (as a list of songs).
+fn apply_sort(rows: &mut [Row], ctx: &mut ListCtx, sort: TrackSort) {
+    if sort == TrackSort::Custom {
+        return;
+    }
+    let key = |r: &Row, f: fn(&Track) -> String| f(r.track).to_lowercase();
+    match sort {
+        TrackSort::AddedNewest => rows.sort_by(|a, b| b.added.cmp(&a.added)),
+        TrackSort::AddedOldest => rows.sort_by(|a, b| a.added.cmp(&b.added)),
+        TrackSort::Title => rows.sort_by_cached_key(|r| key(r, |t| t.name.clone())),
+        TrackSort::Artist => rows.sort_by_cached_key(|r| (key(r, |t| t.artist_line()), key(r, |t| t.name.clone()))),
+        TrackSort::Album => rows.sort_by_cached_key(|r| (key(r, |t| t.album.as_ref().map(|a| a.name.clone()).unwrap_or_default()), r.track.track_number)),
+        TrackSort::Duration => rows.sort_by_key(|r| r.track.duration_ms),
+        TrackSort::Custom => {}
+    }
+    for (i, r) in rows.iter_mut().enumerate() {
+        r.index = i;
+    }
+    ctx.uris = rows.iter().map(|r| r.track.uri.clone()).collect();
+    ctx.context_uri = None;
+    ctx.liked = false;
 }
 
 fn matches_filter(t: &Track, f: &str) -> bool {
@@ -537,7 +606,7 @@ pub fn liked(app: &mut App, ui: &mut Ui) {
         fb.offset_position = shuffle.offset_position;
     }
     shuffle.shuffle = Some(true);
-    action_bar(app, ui, Actions { uri: &ctx_uri, play, shuffle_play: Some(shuffle), can_save: false, owned: false, route: Route::Liked, title: "Liked Songs", follow_label: None });
+    action_bar(app, ui, Actions { uri: &ctx_uri, play, shuffle_play: Some(shuffle), can_save: false, owned: false, route: Route::Liked, title: "Liked Songs", follow_label: None, sortable: true });
     let state = pager.lock();
     if state.items.is_empty() && state.done && state.error.is_none() {
         drop(state);
@@ -545,14 +614,15 @@ pub fn liked(app: &mut App, ui: &mut Ui) {
         return;
     }
     let f = app.collection_filter.to_lowercase();
-    let rows: Vec<Row> = state
+    let mut rows: Vec<Row> = state
         .items
         .iter()
         .enumerate()
         .filter_map(|(i, it)| it.track().map(|t| Row { track: t, added: Some(it.added_at.as_str()), index: i }))
         .filter(|r| matches_filter(r.track, &f))
         .collect();
-    let ctx = ListCtx { liked: true, show_album: true, show_added: true, ..Default::default() };
+    let mut ctx = ListCtx { liked: true, show_album: true, show_added: true, ..Default::default() };
+    apply_sort(&mut rows, &mut ctx, app.s.track_sorts.get(&ctx_uri).copied().unwrap_or_default());
     track_table(app, ui, &rows, &ctx);
     drop(state);
     pager_footer(ui, app, &pager, rows_len(&pager));
@@ -632,6 +702,7 @@ pub fn playlist(app: &mut App, ui: &mut Ui, id: &str) {
         route: Route::Playlist(id.to_string()),
         title: &meta.name,
         follow_label: None,
+        sortable: true,
     });
     let state = pager.lock();
     if state.items.is_empty() && state.done && state.error.is_none() {
@@ -648,20 +719,21 @@ pub fn playlist(app: &mut App, ui: &mut Ui, id: &str) {
         return;
     }
     let f = app.collection_filter.to_lowercase();
-    let rows: Vec<Row> = state
+    let mut rows: Vec<Row> = state
         .items
         .iter()
         .enumerate()
         .filter_map(|(i, it)| it.track().map(|t| Row { track: t, added: Some(it.added_at.as_str()), index: i }))
         .filter(|r| matches_filter(r.track, &f))
         .collect();
-    let lctx = ListCtx {
+    let mut lctx = ListCtx {
         context_uri: Some(meta.uri.clone()),
         playlist: owned.then(|| (meta.id.clone(), meta.snapshot_id.clone(), meta.name.clone())),
         show_album: true,
         show_added: true,
         ..Default::default()
     };
+    apply_sort(&mut rows, &mut lctx, app.s.track_sorts.get(&meta.uri).copied().unwrap_or_default());
     track_table(app, ui, &rows, &lctx);
     drop(state);
     pager_footer(ui, app, &pager, 0);
@@ -724,6 +796,7 @@ pub fn album(app: &mut App, ui: &mut Ui, id: &str) {
         route: Route::Album(id.to_string()),
         title: &meta.name,
         follow_label: None,
+        sortable: false,
     });
     let state = pager.lock();
     let f = app.collection_filter.to_lowercase();
@@ -834,6 +907,7 @@ pub fn artist(app: &mut App, ui: &mut Ui, id: &str) {
         route: Route::Artist(id.to_string()),
         title: &meta.name,
         follow_label: Some(("Following", "Follow")),
+        sortable: false,
     });
     let pager = app.store.artist_albums[id].clone();
     ui.label(RichText::new("Discography").font(theme::bold(22.0)).color(pal.text));
@@ -928,6 +1002,7 @@ pub fn show(app: &mut App, ui: &mut Ui, id: &str) {
         route: Route::Show(id.to_string()),
         title: &meta.name,
         follow_label: Some(("Following", "Follow")),
+        sortable: false,
     });
     let pager = app.store.show_episodes[id].clone();
     let state = pager.lock();
@@ -946,7 +1021,7 @@ fn episode_row(app: &mut App, ui: &mut Ui, ep: &Track, show: &ShowRef, index: us
     if !ui.is_rect_visible(rect) {
         return;
     }
-    let hover = anim(ui, resp.id.with("h"), resp.hovered());
+    let hover = anim(ui, resp.id.with("h"), ui.rect_contains_pointer(rect));
     let p = ui.painter();
     p.rect_filled(rect, 8, with_alpha(pal.text, 0.06 * hover));
     p.line_segment([rect.left_top() + Vec2::new(8.0, 0.0), rect.right_top() - Vec2::new(8.0, 0.0)], egui::Stroke::new(1.0, pal.border));

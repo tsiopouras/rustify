@@ -1,5 +1,5 @@
 //! Rustify — a premium, Spotify-connected desktop music player.
-//! Created by Trampis, gvnx and Claude.
+//! Created by Trampis, Gvnx and Claude.
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
@@ -8,9 +8,13 @@ mod app;
 mod auth;
 mod config;
 mod data;
+mod discord;
+mod free;
+mod local;
 mod lyrics;
 mod net;
 mod player;
+mod startup;
 mod theme;
 mod ui;
 
@@ -31,6 +35,8 @@ fn main() -> eframe::Result {
             .with_app_id("rustify")
             .with_inner_size([1320.0, 840.0])
             .with_min_inner_size([940.0, 600.0])
+            // Rustify draws its own title bar.
+            .with_decorations(false)
             .with_icon(icon()),
         persist_window: true,
         centered: true,

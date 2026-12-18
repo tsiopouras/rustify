@@ -55,6 +55,12 @@ impl ApiError {
             other => other.to_string(),
         }
     }
+    pub fn status(&self) -> u16 {
+        match self {
+            ApiError::Player { status, .. } | ApiError::Status { status, .. } => *status,
+            _ => 0,
+        }
+    }
     pub fn is_offline(&self) -> bool {
         matches!(self, ApiError::Network(_))
     }
@@ -263,6 +269,9 @@ pub struct Track {
     #[serde(deserialize_with = "null_default")]
     pub description: String,
     pub resume_point: Option<ResumePoint>,
+    /// Free mode: this is a 30-second preview, not the full song.
+    #[serde(skip)]
+    pub preview: bool,
 }
 
 impl Track {
@@ -601,6 +610,7 @@ impl Spotify {
         self.shield.check(&url).map_err(ApiError::Blocked)?;
         let mut refreshed = false;
         let mut rate_retries = 0;
+        let mut server_retries = 0;
         loop {
             let token = self.access_token(false)?;
             let auth = format!("Bearer {token}");
@@ -664,6 +674,13 @@ impl Spotify {
                 }
                 return Err(ApiError::RateLimited(wait));
             }
+            // Spotify returns 500/502/503 intermittently (especially when several requests land at
+            // once). Retry with backoff — but never POST (next/previous/queue aren't idempotent).
+            if (500..600).contains(&status) && server_retries < 3 && !matches!(method, Method::Post) {
+                server_retries += 1;
+                std::thread::sleep(Duration::from_millis(400 * (1 << server_retries)));
+                continue;
+            }
             let text = resp
                 .body_mut()
                 .with_config()
@@ -687,11 +704,15 @@ impl Spotify {
                 return Err(ApiError::SessionExpired);
             }
             if path.starts_with("/me/player") && (status == 403 || status == 404) {
-                return Err(ApiError::Player {
-                    status,
-                    reason: if reason.is_empty() && status == 404 { "NO_ACTIVE_DEVICE".into() } else { reason },
-                    message,
-                });
+                let reason = if reason.is_empty() && status == 404 {
+                    "NO_ACTIVE_DEVICE".into()
+                } else if message.to_lowercase().contains("restriction violated") {
+                    // e.g. pausing something that is already paused: the state just hadn't synced yet.
+                    "RESTRICTED".into()
+                } else {
+                    reason
+                };
+                return Err(ApiError::Player { status, reason, message });
             }
             return Err(ApiError::Status { status, message });
         }
@@ -757,34 +778,90 @@ impl Spotify {
         self.get(&format!("/shows/{id}"), &[])
     }
 
+    pub fn track(&self, id: &str) -> ApiResult<Track> {
+        self.get(&format!("/tracks/{id}"), &[])
+    }
+
     pub fn search(&self, q: &str, types: &str) -> ApiResult<SearchResults> {
         // Development-mode apps are capped at 10 results per type.
         self.get("/search", &[("q", q), ("type", types), ("limit", "10")])
     }
 
     /// Saved/followed state for any URIs (tracks, albums, artists, playlists, shows, episodes).
+    /// Saved/followed state for any URIs (tracks, albums, artists, playlists, shows, episodes).
     pub fn library_contains(&self, uris: &[String]) -> ApiResult<Vec<bool>> {
         let mut out = Vec::with_capacity(uris.len());
         for chunk in uris.chunks(40) {
             let joined = chunk.join(",");
-            let v: Vec<bool> = self.get("/me/library/contains", &[("uris", &joined)])?;
-            out.extend(v);
+            match self.get::<Vec<bool>>("/me/library/contains", &[("uris", &joined)]) {
+                Ok(v) if v.len() == chunk.len() => out.extend(v),
+                Ok(_) | Err(ApiError::Status { .. }) | Err(ApiError::Parse(_)) => out.extend(self.legacy_contains(chunk)?),
+                Err(e) => return Err(e),
+            }
         }
         Ok(out)
     }
 
     pub fn library_save(&self, uris: &[String]) -> ApiResult<()> {
+        self.library_change(uris, true)
+    }
+
+    pub fn library_remove(&self, uris: &[String]) -> ApiResult<()> {
+        self.library_change(uris, false)
+    }
+
+    fn library_change(&self, uris: &[String], save: bool) -> ApiResult<()> {
+        let method = if save { Method::Put } else { Method::Delete };
         for chunk in uris.chunks(40) {
-            self.send(Method::Put, "/me/library", &[("uris", &chunk.join(","))], None)?;
+            match self.send(method, "/me/library", &[("uris", &chunk.join(","))], None) {
+                Ok(()) => {}
+                // Accounts/apps still on the older API: use the per-type endpoints.
+                Err(ApiError::Status { .. }) => self.legacy_change(chunk, save)?,
+                Err(e) => return Err(e),
+            }
         }
         Ok(())
     }
 
-    pub fn library_remove(&self, uris: &[String]) -> ApiResult<()> {
-        for chunk in uris.chunks(40) {
-            self.send(Method::Delete, "/me/library", &[("uris", &chunk.join(","))], None)?;
+    /// Pre-2026 per-type library endpoints, grouped by URI kind.
+    fn legacy_change(&self, uris: &[String], save: bool) -> ApiResult<()> {
+        let method = if save { Method::Put } else { Method::Delete };
+        for (kind, ids) in group_by_kind(uris) {
+            let joined = ids.join(",");
+            match kind.as_str() {
+                "track" => self.send(method, "/me/tracks", &[("ids", &joined)], None)?,
+                "album" => self.send(method, "/me/albums", &[("ids", &joined)], None)?,
+                "show" => self.send(method, "/me/shows", &[("ids", &joined)], None)?,
+                "episode" => self.send(method, "/me/episodes", &[("ids", &joined)], None)?,
+                "artist" => self.send(method, "/me/following", &[("type", "artist"), ("ids", &joined)], None)?,
+                "playlist" => {
+                    for id in &ids {
+                        self.send(method, &format!("/playlists/{id}/followers"), &[], None)?;
+                    }
+                }
+                _ => {}
+            }
         }
         Ok(())
+    }
+
+    fn legacy_contains(&self, uris: &[String]) -> ApiResult<Vec<bool>> {
+        let mut known: std::collections::HashMap<String, bool> = Default::default();
+        for (kind, ids) in group_by_kind(uris) {
+            let joined = ids.join(",");
+            let flags: Vec<bool> = match kind.as_str() {
+                "track" => self.get("/me/tracks/contains", &[("ids", &joined)])?,
+                "album" => self.get("/me/albums/contains", &[("ids", &joined)])?,
+                "show" => self.get("/me/shows/contains", &[("ids", &joined)])?,
+                "episode" => self.get("/me/episodes/contains", &[("ids", &joined)])?,
+                "artist" => self.get("/me/following/contains", &[("type", "artist"), ("ids", &joined)])?,
+                _ => vec![false; ids.len()], // playlists: known from the library list instead
+            };
+            for (id, f) in ids.iter().zip(flags) {
+                known.insert(format!("spotify:{kind}:{id}"), f);
+            }
+        }
+        Ok(uris.iter().map(|u| known.get(u).copied().unwrap_or(false)).collect())
     }
 
     pub fn create_playlist(&self, name: &str, description: &str, public: bool) -> ApiResult<Playlist> {
@@ -896,6 +973,19 @@ impl Spotify {
     }
 }
 
+fn group_by_kind(uris: &[String]) -> Vec<(String, Vec<String>)> {
+    let mut out: Vec<(String, Vec<String>)> = Vec::new();
+    for u in uris {
+        let mut parts = u.split(':').skip(1);
+        let (Some(kind), Some(id)) = (parts.next(), parts.next()) else { continue };
+        match out.iter_mut().find(|(k, _)| k == kind) {
+            Some((_, ids)) => ids.push(id.to_string()),
+            None => out.push((kind.to_string(), vec![id.to_string()])),
+        }
+    }
+    out
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct PlayRequest {
     pub context_uri: Option<String>,
@@ -950,6 +1040,12 @@ mod tests {
         assert_eq!(parse_spotify_link("spotify:playlist:p1"), Some(("playlist".into(), "p1".into())));
         assert_eq!(parse_spotify_link("hello world"), None);
         assert_eq!(parse_spotify_link("https://open.spotify.com/user/bob"), None);
+    }
+
+    #[test]
+    fn uris_group_by_kind() {
+        let g = group_by_kind(&["spotify:track:a".into(), "spotify:album:b".into(), "spotify:track:c".into(), "bad".into()]);
+        assert_eq!(g, vec![("track".into(), vec!["a".into(), "c".into()]), ("album".into(), vec!["b".into()])]);
     }
 
     #[test]

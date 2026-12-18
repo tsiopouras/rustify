@@ -8,19 +8,28 @@ use crate::config::LibrarySort;
 use crate::player::{fmt_ms, CmdKind};
 use crate::theme::{self, with_alpha};
 use eframe::egui::{
-    self, Align, Align2, Color32, CornerRadius, CursorIcon, Frame, Id, Layout, Margin, Pos2, Rect, RichText, Sense,
+    self, Align, Align2, Color32, CursorIcon, Frame, Id, Layout, Margin, Pos2, Rect, RichText, Sense,
     Stroke, Ui, UiBuilder, Vec2,
 };
 use egui_phosphor::regular as icon;
 
 pub fn main_layout(app: &mut App, ui: &mut Ui) {
     let pal = app.pal;
+    // The player is a floating dock tinted by the current cover.
     egui::Panel::bottom("player_bar")
-        .exact_size(92.0)
+        .exact_size(100.0)
         .resizable(false)
         .show_separator_line(false)
-        .frame(Frame::new().fill(pal.sidebar).inner_margin(Margin { left: 14, right: 14, top: 8, bottom: 8 }))
-        .show(ui, |ui| player_bar(app, ui));
+        .frame(Frame::new().fill(pal.sidebar).inner_margin(Margin { left: 8, right: 8, top: 4, bottom: 8 }))
+        .show(ui, |ui| {
+            let dock = ui.max_rect();
+            let glow = theme::lerp_color(pal.surface, app.tint, 0.32);
+            ui.painter().rect_filled(dock.translate(Vec2::new(0.0, 3.0)), 16, Color32::from_black_alpha(60));
+            theme::gradient_rounded(ui.ctx(), ui.painter(), dock, 16, glow, pal.surface, Vec2::new(1.0, 0.25));
+            ui.painter().rect_stroke(dock, 16, Stroke::new(1.0, with_alpha(pal.text, 0.06)), egui::StrokeKind::Inside);
+            let mut inner = ui.new_child(UiBuilder::new().max_rect(dock.shrink2(Vec2::new(14.0, 8.0))).layout(Layout::left_to_right(Align::Center)));
+            player_bar(app, &mut inner);
+        });
 
     let side = egui::Panel::left("sidebar")
         .resizable(true)
@@ -54,9 +63,9 @@ pub fn main_layout(app: &mut App, ui: &mut Ui) {
             inner.set_clip_rect(card);
             // Header wash uses the colour the page reported last frame, eased.
             let target = app.page_tint.unwrap_or(pal.bg);
-            app.page_tint_shown = theme::lerp_color(app.page_tint_shown, target, if app.s.animations { 0.12 } else { 1.0 });
+            app.page_tint_shown = theme::ease_color(app.page_tint_shown, target, if app.s.animations { 0.12 } else { 1.0 });
             if app.page_tint_shown != target {
-                app.wants_anim = true;
+                app.wants_fast = true;
             }
             app.page_tint = None;
             let wash = Rect::from_min_size(card.min, Vec2::new(card.width(), 340.0));
@@ -76,18 +85,27 @@ fn page(app: &mut App, ui: &mut Ui) {
     let t = if app.s.animations { (app.route_at.elapsed().as_secs_f32() / 0.24).min(1.0) } else { 1.0 };
     let eased = 1.0 - (1.0 - t).powi(3);
     if t < 1.0 {
-        app.wants_anim = true;
+        app.wants_fast = true;
     }
     let route = app.route.clone();
     let scroll_id = Id::unique(("page", format!("{route:?}")));
-    egui::ScrollArea::vertical()
-        .id_salt(scroll_id)
-        .auto_shrink([false, false])
+    let mut scroll = egui::ScrollArea::vertical().id_salt(scroll_id).auto_shrink([false, false]);
+    if std::mem::take(&mut app.scroll_to_top) {
+        scroll = scroll.vertical_scroll_offset(0.0);
+    }
+    scroll
         .show(ui, |ui| {
             Frame::new().inner_margin(Margin { left: 28, right: 28, top: 4, bottom: 36 }).show(ui, |ui| {
                 ui.set_opacity(eased);
                 ui.add_space((1.0 - eased) * 14.0);
+                let free = app.free_mode();
                 match route {
+                    Route::Home if free => super::freeui::home(app, ui),
+                    Route::Search if free => super::freeui::search(app, ui),
+                    Route::Library if free => super::freeui::library(app, ui),
+                    Route::Liked if free => super::freeui::collection(app, ui, None),
+                    Route::Playlist(id) if id.starts_with("local:") => super::freeui::collection(app, ui, Some(&id["local:".len()..])),
+                    Route::Top | Route::Album(_) | Route::Artist(_) | Route::Show(_) | Route::Playlist(_) if free => super::freeui::home(app, ui),
                     Route::Home => pages::home(app, ui),
                     Route::Search => pages::search(app, ui),
                     Route::Library => pages::library(app, ui),
@@ -121,22 +139,19 @@ fn sidebar(app: &mut App, ui: &mut Ui) {
     // Card 1: brand + navigation
     Frame::new().fill(pal.bg).corner_radius(12).inner_margin(Margin::same(12)).show(ui, |ui| {
         ui.set_width(ui.available_width());
-        let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 40.0), Sense::click());
-        let p = ui.painter();
-        theme::draw_logo(p, Pos2::new(rect.left() + 18.0, rect.center().y), 15.0, None);
-        p.text(Pos2::new(rect.left() + 42.0, rect.center().y), Align2::LEFT_CENTER, "Rustify", theme::black(21.0), pal.text);
-        if resp.on_hover_cursor(CursorIcon::PointingHand).on_hover_text("About Rustify").clicked() {
-            app.act(Action::Nav(Route::About));
-        }
-        ui.add_space(6.0);
 
         let item_h = 40.0;
+        // Exact pitch per item (item_h), so the indicator's position math matches the layout.
+        ui.spacing_mut().item_spacing.y = 0.0;
         let top = ui.cursor().top();
-        let selected = NAV.iter().position(|(_, _, r)| r() == app.route);
+        // Your Top comes from Spotify's listening history: hidden in Free mode.
+        let free = app.free_mode();
+        let nav: Vec<&(&str, &str, fn() -> Route)> = NAV.iter().filter(|(_, l, _)| !(free && *l == "Your Top")).collect();
+        let selected = nav.iter().position(|(_, _, r)| r() == app.route);
         let target_y = selected.map(|i| top + i as f32 * item_h).unwrap_or(top);
         let y = ui.ctx().animate_value_with_time(Id::unique("nav_indicator"), target_y, if app.s.animations { 0.22 } else { 0.0 });
         if (y - target_y).abs() > 0.5 {
-            app.wants_anim = true;
+            app.wants_fast = true;
         }
         let vis = ui.ctx().animate_bool_with_time(Id::unique("nav_vis"), selected.is_some(), 0.15);
         if vis > 0.0 {
@@ -145,9 +160,10 @@ fn sidebar(app: &mut App, ui: &mut Ui) {
             let bar = Rect::from_min_size(r.left_top() + Vec2::new(0.0, 9.0), Vec2::new(3.0, r.height() - 18.0));
             ui.painter().rect_filled(bar, 2, with_alpha(pal.accent_mid(), vis));
         }
-        for (i, (glyph, label, route)) in NAV.iter().enumerate() {
+        let count = nav.len();
+        for (i, (glyph, label, route)) in nav.into_iter().enumerate() {
             let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), item_h - 4.0), Sense::click());
-            if i + 1 < NAV.len() {
+            if i + 1 < count {
                 ui.add_space(4.0);
             }
             let on = selected == Some(i);
@@ -190,14 +206,16 @@ fn sidebar(app: &mut App, ui: &mut Ui) {
             });
         });
         ui.add_space(6.0);
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 6.0;
-            for (tab, label) in [(LibTab::Playlists, "Playlists"), (LibTab::Albums, "Albums"), (LibTab::Artists, "Artists"), (LibTab::Podcasts, "Podcasts")] {
-                if small_chip(ui, &pal, label, app.library_tab == tab).clicked() {
-                    app.library_tab = tab;
+        if !app.free_mode() {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                for (tab, label) in [(LibTab::Playlists, "Playlists"), (LibTab::Albums, "Albums"), (LibTab::Artists, "Artists"), (LibTab::Podcasts, "Podcasts")] {
+                    if small_chip(ui, &pal, label, app.library_tab == tab).clicked() {
+                        app.library_tab = tab;
+                    }
                 }
-            }
-        });
+            });
+        }
         ui.add_space(6.0);
         egui::ScrollArea::vertical().id_salt("sidebar_lib").auto_shrink([false, false]).show(ui, |ui| {
             sidebar_library(app, ui);
@@ -334,6 +352,28 @@ pub fn sort_entries(app: &App, entries: &mut Vec<LibEntry>, sort: LibrarySort) {
 
 fn sidebar_library(app: &mut App, ui: &mut Ui) {
     let pal = app.pal;
+    if app.free_mode() {
+        let liked = app.free_lib.liked.len();
+        let here = app.player.context_uri() == "local:liked";
+        if lib_row(app, ui, None, "Liked Songs", &format!("{liked} songs"), false, app.route == Route::Liked, here, true).clicked() {
+            app.act(Action::Nav(Route::Liked));
+        }
+        let lists: Vec<(String, String, usize, Option<String>)> =
+            app.free_lib.playlists.iter().map(|p| (p.id.clone(), p.name.clone(), p.tracks.len(), p.image().map(str::to_owned))).collect();
+        for (id, name, n, img) in lists {
+            let route = Route::Playlist(format!("local:{id}"));
+            let playing = app.player.context_uri() == format!("local:playlist:{id}");
+            let r = lib_row(app, ui, img.as_deref(), &name, &format!("Playlist • {n} songs"), false, app.route == route, playing, false);
+            if r.clicked() {
+                app.act(Action::Nav(route));
+            }
+        }
+        ui.add_space(8.0);
+        if pill(ui, &pal, &format!("{}  Import a playlist", icon::DOWNLOAD_SIMPLE), false).clicked() {
+            app.act(Action::OpenModal(|| Modal::Import { text: String::new(), job: None }));
+        }
+        return;
+    }
     let tab = app.library_tab;
     if tab == LibTab::Playlists {
         let total = app.store.liked.as_ref().and_then(|p| p.lock().total).unwrap_or(0);
@@ -626,7 +666,9 @@ fn now_playing_info(app: &mut App, ui: &mut Ui) {
         ui.add_space(10.0);
         ui.vertical(|ui| {
             ui.add_space(14.0);
-            let (title, sub) = if !app.player.has_polled {
+            let (title, sub) = if app.free_mode() {
+                ("Nothing playing", "Pick a song to play it here")
+            } else if !app.player.has_polled {
                 ("Connecting to Spotify…", "")
             } else {
                 ("Nothing playing", "Pick something, or choose a device")
@@ -709,8 +751,8 @@ fn transport(app: &mut App, ui: &mut Ui, width: f32) {
         if icon_button(ui, &pal, egui_phosphor::fill::SKIP_BACK, 20.0, false, "Previous (Ctrl+←)").clicked() && has {
             app.act(Action::Prev);
         }
-        let playing = app.player.is_playing();
-        let pending = app.player.pending(CmdKind::Play) || app.player.pending(CmdKind::Pause);
+        let playing = app.player.shown_playing();
+        let pending = app.player.play_pending();
         if play_button(ui, &pal, 40.0, playing, pending).clicked() {
             app.act(Action::TogglePlay);
         }
@@ -751,7 +793,7 @@ fn pending_dot(ui: &Ui, pal: &theme::Palette, rect: Rect, pending: bool) {
     if pending {
         let t = ui.input(|i| i.time) as f32;
         ui.painter().circle_stroke(rect.center(), rect.width() / 2.0 - 1.0, Stroke::new(1.0, with_alpha(pal.accent, 0.3 + 0.4 * (t * 6.0).sin().abs())));
-        ui.ctx().request_repaint();
+        ui.ctx().request_repaint_after(std::time::Duration::from_millis(40));
     }
 }
 
@@ -771,8 +813,9 @@ fn right_controls(app: &mut App, ui: &mut Ui) {
         app.act(Action::Mini(true));
     }
     // Volume
-    let vol = app.player.volume();
-    let supports = app.player.device().is_some_and(|d| d.supports_volume);
+    // Free mode always knows its own volume, even before anything plays.
+    let vol = if app.free_mode() { Some(app.player.volume_target.unwrap_or(app.local.volume)) } else { app.player.volume() };
+    let supports = app.free_mode() || app.player.device().is_some_and(|d| d.supports_volume);
     volume_number(app, ui, vol, supports && vol.is_some());
     let v = vol.unwrap_or(0) as f32 / 100.0;
     let out = bar(ui, &pal, Id::unique("volume"), v, 96.0, supports && vol.is_some());
@@ -841,7 +884,7 @@ fn volume_number(app: &mut App, ui: &mut Ui, vol: Option<u32>, enabled: bool) {
             .align(Align2::CENTER_CENTER)
             .font(theme::medium(12.5))
             .text_color(if editing { pal.text } else { pal.text_dim })
-            .background_color(if editing { pal.surface_hover } else { pal.sidebar })
+            .background_color(if editing { pal.surface_hover } else { Color32::TRANSPARENT })
             .margin(Margin::symmetric(2, 3)),
     );
     let resp = resp.on_hover_text("Type a volume from 0 to 100, then press Enter");
@@ -943,29 +986,64 @@ pub fn mini_player(app: &mut App, ui: &mut Ui) {
     if drag.drag_started() {
         ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag);
     }
-    let tint = app.tint;
-    theme::gradient_rect(ui.painter(), rect, theme::lerp_color(pal.bg, tint, 0.45), pal.bg, Vec2::new(1.0, 0.6));
+    // Cover-coloured, softly moving background (same as full screen).
+    super::nowplaying::backdrop(app, ui, rect);
+
+    // Entrance: fade and rise.
+    let t = if app.s.animations { (app.mini_at.elapsed().as_secs_f32() / 0.35).min(1.0) } else { 1.0 };
+    let ease = 1.0 - (1.0 - t).powi(3);
+    if t < 1.0 {
+        app.wants_fast = true;
+    }
+    let lift = (1.0 - ease) * 10.0;
+    let mut root = ui.new_child(UiBuilder::new().max_rect(rect.translate(Vec2::new(0.0, lift))));
+    root.set_opacity(ease);
+    let ui = &mut root;
+
     let track = app.player.item().cloned();
-    let art = Rect::from_min_size(rect.min + Vec2::splat(14.0), Vec2::splat(rect.height() - 28.0));
-    paint_art(app, ui, art, track.as_ref().and_then(|t| t.image(160)), 8, icon::MUSIC_NOTES);
-    let text_x = art.right() + 14.0;
-    let tw = rect.right() - text_x - 40.0;
+    let pad = 14.0;
+    let art_size = rect.height() - pad * 2.0 - 8.0;
+    let art = Rect::from_min_size(rect.min + Vec2::new(pad, pad + lift), Vec2::splat(art_size));
+    for k in 0..4 {
+        ui.painter().rect_filled(art.translate(Vec2::new(0.0, 6.0 + k as f32 * 2.0)).expand(k as f32 * 2.0), 12, Color32::from_black_alpha(18));
+    }
+    paint_art(app, ui, art, track.as_ref().and_then(|t| t.image(300)), 10, icon::MUSIC_NOTES);
+
+    let x = art.right() + 14.0;
+    let tw = rect.right() - x - 46.0;
+    let white = Color32::WHITE;
     let p = ui.painter();
     let title = track.as_ref().map(|t| t.name.clone()).unwrap_or_else(|| "Nothing playing".into());
     let artist = track.as_ref().map(|t| t.artist_line()).unwrap_or_default();
-    let g = truncate_galley(ui, &title, theme::bold(14.5), pal.text, tw, &p.layout_no_wrap(title.clone(), theme::bold(14.5), pal.text));
-    p.galley(Pos2::new(text_x, art.top() + 2.0), g, pal.text);
-    let g = truncate_galley(ui, &artist, theme::regular(12.5), pal.text_dim, tw, &p.layout_no_wrap(artist.clone(), theme::regular(12.5), pal.text_dim));
-    p.galley(Pos2::new(text_x, art.top() + 22.0), g, pal.text_dim);
+    let g = truncate_galley(ui, &title, theme::black(16.0), white, tw, &p.layout_no_wrap(title.clone(), theme::black(16.0), white));
+    p.galley(Pos2::new(x, art.top() + 2.0), g, white);
+    let dim = with_alpha(white, 0.72);
+    let g = truncate_galley(ui, &artist, theme::medium(12.5), dim, tw, &p.layout_no_wrap(artist.clone(), theme::medium(12.5), dim));
+    p.galley(Pos2::new(x, art.top() + 24.0), g, dim);
 
-    let ctrl = Rect::from_min_size(Pos2::new(text_x - 6.0, art.bottom() - 40.0), Vec2::new(tw + 30.0, 36.0));
+    // Current lyric line, when synced lyrics are loaded.
+    if let Some(t) = track.as_ref().filter(|t| !t.is_episode() && !t.preview && app.s.lyrics_enabled) {
+        app.lyrics_wanted = true;
+        if let Some(Some(Ok(crate::lyrics::Lyrics::Synced(lines)))) = app.lyrics.as_ref().filter(|(id, _)| *id == t.uri).map(|(_, p)| p.ready()) {
+            let pos = (app.player.progress_ms() as i64 + app.s.lyrics_offset_ms + 150).max(0) as u64;
+            if let Some(i) = crate::lyrics::current_line(lines, pos) {
+                let line = if lines[i].text.is_empty() { "♪".to_string() } else { lines[i].text.clone() };
+                let c = with_alpha(white, 0.9);
+                let g = truncate_galley(ui, &line, theme::bold(12.5), c, tw, &ui.painter().layout_no_wrap(line.clone(), theme::bold(12.5), c));
+                ui.painter().galley(Pos2::new(x, art.top() + 44.0), g, c);
+            }
+        }
+    }
+
+    // Controls
+    let ctrl = Rect::from_min_size(Pos2::new(x - 6.0, art.bottom() - 62.0), Vec2::new(tw + 40.0, 36.0));
     let mut c = ui.new_child(UiBuilder::new().max_rect(ctrl).layout(Layout::left_to_right(Align::Center)));
     c.spacing_mut().item_spacing.x = 4.0;
     if icon_button(&mut c, &pal, egui_phosphor::fill::SKIP_BACK, 17.0, false, "Previous").clicked() {
         app.act(Action::Prev);
     }
-    let pending = app.player.pending(CmdKind::Play) || app.player.pending(CmdKind::Pause);
-    if play_button(&mut c, &pal, 34.0, app.player.is_playing(), pending).clicked() {
+    let pending = app.player.play_pending();
+    if play_button(&mut c, &pal, 36.0, app.player.shown_playing(), pending).clicked() {
         app.act(Action::TogglePlay);
     }
     if icon_button(&mut c, &pal, egui_phosphor::fill::SKIP_FORWARD, 17.0, false, "Next").clicked() {
@@ -984,17 +1062,27 @@ pub fn mini_player(app: &mut App, ui: &mut Ui) {
             });
         }
     }
-    // Exit button
-    let exit = Rect::from_min_size(Pos2::new(rect.right() - 38.0, rect.top() + 8.0), Vec2::splat(30.0));
+
+    // Seekable progress with times
+    let dur = app.player.duration_ms();
+    let prog = app.player.progress_ms();
+    let bar_rect = Rect::from_min_size(Pos2::new(x, art.bottom() - 18.0), Vec2::new(rect.right() - x - pad, 18.0));
+    let mut b = ui.new_child(UiBuilder::new().max_rect(bar_rect).layout(Layout::left_to_right(Align::Center)));
+    b.spacing_mut().item_spacing.x = 8.0;
+    let shown = app.player.seek_drag.map(|f| (f * dur as f32) as u64).unwrap_or(prog);
+    b.label(RichText::new(fmt_ms(shown)).font(theme::medium(10.5)).color(dim));
+    let w = b.available_width() - 40.0;
+    let out = bar(&mut b, &pal, Id::unique("mini_seek"), if dur > 0 { prog as f32 / dur as f32 } else { 0.0 }, w, track.is_some() && !app.player.disallows().seeking);
+    app.player.seek_drag = out.dragging;
+    if let Some(f) = out.committed {
+        app.act(Action::SeekTo((f * dur as f32) as u64));
+    }
+    b.label(RichText::new(fmt_ms(dur)).font(theme::medium(10.5)).color(dim));
+
+    // Back to the full window
+    let exit = Rect::from_min_size(Pos2::new(rect.right() - 40.0, rect.top() + 10.0 + lift), Vec2::splat(30.0));
     let mut e = ui.new_child(UiBuilder::new().max_rect(exit));
     if icon_button(&mut e, &pal, icon::ARROWS_OUT_SIMPLE, 15.0, false, "Back to full player (Ctrl+M)").clicked() {
         app.act(Action::Mini(false));
     }
-    // Progress line
-    let dur = app.player.duration_ms().max(1);
-    let frac = app.player.progress_ms() as f32 / dur as f32;
-    let line = Rect::from_min_size(Pos2::new(rect.left(), rect.bottom() - 3.0), Vec2::new(rect.width(), 3.0));
-    ui.painter().rect_filled(line, CornerRadius::ZERO, with_alpha(pal.text, 0.12));
-    let filled = Rect::from_min_size(line.min, Vec2::new(line.width() * frac.clamp(0.0, 1.0), 3.0));
-    theme::gradient_rect(ui.painter(), filled, pal.accent, pal.accent2, Vec2::new(1.0, 0.0));
 }

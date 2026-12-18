@@ -68,7 +68,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                 });
             }
             ui.add_space(30.0);
-            ui.label(RichText::new("Trampis • gvnx • Claude").small().color(pal.text_faint));
+            ui.label(RichText::new("Trampis • Gvnx • Claude").small().color(pal.text_faint));
             ui.label(RichText::new("Not affiliated with Spotify AB.").small().color(pal.text_faint));
         });
     });
@@ -100,6 +100,8 @@ fn welcome(app: &mut App, ui: &mut Ui) {
     if pill(ui, &pal, "Get started", true).clicked() {
         app.onboarding_step = 1;
     }
+    ui.add_space(10.0);
+    free_link(app, ui);
 }
 
 fn step(ui: &mut Ui, pal: &theme::Palette, n: usize, title: &str, body: impl FnOnce(&mut Ui)) {
@@ -180,6 +182,19 @@ fn setup(app: &mut App, ui: &mut Ui) {
             app.begin_sign_in(&ctx);
         }
     });
+    ui.add_space(12.0);
+    free_link(app, ui);
+}
+
+/// For people without Spotify Premium: Rustify's Free mode needs no account at all.
+fn free_link(app: &mut App, ui: &mut Ui) {
+    let pal = app.pal;
+    if link_label(ui, &pal, "No Spotify Premium? Use Rustify Free mode", theme::medium(13.0), pal.text_dim)
+        .on_hover_text("Full-length songs from Audius, no account needed. Switch any time in Settings.")
+        .clicked()
+    {
+        app.set_mode(crate::config::MusicMode::Free);
+    }
 }
 
 fn returning(app: &mut App, ui: &mut Ui) {
@@ -195,6 +210,8 @@ fn returning(app: &mut App, ui: &mut Ui) {
     if link_label(ui, &pal, "Use a different Client ID", theme::medium(13.0), pal.text_dim).clicked() {
         app.onboarding_step = 1;
     }
+    ui.add_space(6.0);
+    free_link(app, ui);
 }
 
 fn waiting_view(app: &mut App, ui: &mut Ui) {
@@ -208,7 +225,7 @@ fn waiting_view(app: &mut App, ui: &mut Ui) {
     let x = (t * 0.8).fract();
     let seg = Rect::from_min_max(Pos2::new(rect.left() + rect.width() * (x - 0.3).max(0.0), rect.top()), Pos2::new(rect.left() + rect.width() * x.min(1.0), rect.bottom()));
     theme::gradient_rect(ui.painter(), seg, pal.accent, pal.accent2, Vec2::new(1.0, 0.0));
-    ui.ctx().request_repaint();
+    ui.ctx().request_repaint_after(std::time::Duration::from_millis(40));
     ui.add_space(16.0);
     let failed = app.sign_in.as_ref().is_some_and(|s| s.browser_failed.load(std::sync::atomic::Ordering::Relaxed));
     if failed {

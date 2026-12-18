@@ -69,48 +69,94 @@ pub fn settings(app: &mut App, ui: &mut Ui) {
     app.page_tint = Some(pal.surface_hover);
     page_title(ui, &pal, "Settings", "Every option here changes how Rustify behaves, right away.");
 
-    // Account
-    section(ui, &pal, icon::USER_CIRCLE, "Spotify account", |ui| {
-        let name = app.me().map(|m| m.name().to_string()).unwrap_or_else(|| "Loading…".into());
-        let img = app.me().and_then(|m| crate::api::pick_image(&m.images, 64).map(str::to_owned));
-        ui.horizontal(|ui| {
-            let (rect, _) = ui.allocate_exact_size(Vec2::splat(56.0), Sense::hover());
-            if img.is_some() {
-                paint_art(app, ui, rect, img.as_deref(), 28, icon::USER);
-            } else {
-                theme::gradient_circle(ui.painter(), rect.center(), 28.0, pal.accent, pal.accent2);
-                ui.painter().text(rect.center(), Align2::CENTER_CENTER, name.chars().next().unwrap_or('?').to_uppercase().to_string(), theme::bold(22.0), pal.on_accent);
+    // Music source
+    section(ui, &pal, icon::MUSIC_NOTES, "Music source", |ui| {
+        let free = app.free_mode();
+        let w = ((ui.available_width() - 12.0) / 2.0).max(200.0);
+        ui.horizontal_top(|ui| {
+            for (is_free, glyph, name, body) in [
+                (false, icon::SPOTIFY_LOGO, "Spotify", "Your Spotify library and playlists, played through Spotify on this PC or any device. Needs Spotify Premium."),
+                (true, icon::SPARKLE, "Free mode", "No Premium needed. Full-length songs from Audius (independent artists), playlists stored on this computer."),
+            ] {
+                let selected = free == is_free;
+                let r = egui::Frame::new()
+                    .fill(if selected { with_alpha(pal.accent, 0.14) } else { pal.surface_hover })
+                    .stroke(egui::Stroke::new(if selected { 1.5 } else { 1.0 }, if selected { pal.accent_mid() } else { pal.border }))
+                    .corner_radius(12)
+                    .inner_margin(Margin::same(14))
+                    .show(ui, |ui| {
+                        ui.set_width(w - 30.0);
+                        // The row around the cards is horizontal; stack the card's own content.
+                        ui.vertical(|ui| {
+                            ui.horizontal(|ui| {
+                                ui.label(RichText::new(glyph).size(20.0).color(pal.accent_mid()));
+                                ui.label(RichText::new(name).font(theme::bold(15.0)).color(pal.text));
+                                if selected {
+                                    ui.label(RichText::new("In use").small().color(pal.accent_mid()));
+                                }
+                            });
+                            ui.add(egui::Label::new(RichText::new(body).size(12.5).color(pal.text_dim)).wrap());
+                        });
+                    })
+                    .response;
+                let r = ui.interact(r.rect, egui::Id::unique(("mode_card", is_free)), Sense::click());
+                if r.on_hover_cursor(CursorIcon::PointingHand).clicked() && !selected {
+                    app.set_mode(if is_free { MusicMode::Free } else { MusicMode::Spotify });
+                }
             }
-            ui.add_space(10.0);
-            ui.vertical(|ui| {
-                ui.add_space(6.0);
-                ui.label(RichText::new(&name).font(theme::bold(17.0)).color(pal.text));
-                ui.label(RichText::new(if cfg!(windows) { "Signed in with Spotify • session kept in Windows Credential Manager" } else { "Signed in with Spotify • session kept in a private file" }).size(12.5).color(pal.text_dim));
-            });
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if pill(ui, &pal, "Log out", false).clicked() {
-                    app.act(Action::SignOut);
-                }
-                if let Some(me) = app.me() {
-                    let uri = me.uri.clone();
-                    if pill(ui, &pal, "View profile", false).clicked() {
-                        app.act(Action::OpenExternal(crate::api::web_link(&uri)));
-                    }
-                }
-            });
         });
-        ui.add_space(10.0);
-        row(ui, &pal, "Client ID", "Your Spotify developer app. Change it by logging out and connecting again.", |ui| {
-            let id = &app.s.client_id;
-            let masked = if id.len() > 8 { format!("{}…{}", &id[..4], &id[id.len() - 4..]) } else { id.clone() };
-            ui.label(RichText::new(masked).monospace().color(pal.text_dim));
-        });
-        row(ui, &pal, "Spotify requirements", "Playback control needs Spotify Premium. Development-mode apps also need the app owner to have Premium and allow up to 5 listed users.", |ui| {
-            if link_label(ui, &pal, "Developer dashboard", theme::semibold(13.0), pal.accent_mid()).clicked() {
-                app.act(Action::OpenExternal("https://developer.spotify.com/dashboard".into()));
+        ui.add_space(6.0);
+        row(ui, &pal, "Import playlists", "From Spotify, Deezer, Audius, Apple Music, YouTube Music, SoundCloud, Amazon Music or any song list.", |ui| {
+            if pill(ui, &pal, "Import…", false).clicked() {
+                app.act(Action::OpenModal(|| Modal::Import { text: String::new(), job: None }));
             }
         });
     });
+
+    if app.sp.is_some() {
+    // Account
+        section(ui, &pal, icon::USER_CIRCLE, "Spotify account", |ui| {
+            let name = app.me().map(|m| m.name().to_string()).unwrap_or_else(|| "Loading…".into());
+            let img = app.me().and_then(|m| crate::api::pick_image(&m.images, 64).map(str::to_owned));
+            ui.horizontal(|ui| {
+                let (rect, _) = ui.allocate_exact_size(Vec2::splat(56.0), Sense::hover());
+                if img.is_some() {
+                    paint_art(app, ui, rect, img.as_deref(), 28, icon::USER);
+                } else {
+                    theme::gradient_circle(ui.painter(), rect.center(), 28.0, pal.accent, pal.accent2);
+                    ui.painter().text(rect.center(), Align2::CENTER_CENTER, name.chars().next().unwrap_or('?').to_uppercase().to_string(), theme::bold(22.0), pal.on_accent);
+                }
+                ui.add_space(10.0);
+                ui.vertical(|ui| {
+                    ui.add_space(6.0);
+                    ui.label(RichText::new(&name).font(theme::bold(17.0)).color(pal.text));
+                    ui.label(RichText::new(if cfg!(windows) { "Signed in with Spotify • session kept in Windows Credential Manager" } else { "Signed in with Spotify • session kept in a private file" }).size(12.5).color(pal.text_dim));
+                });
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if pill(ui, &pal, "Log out", false).clicked() {
+                        app.act(Action::SignOut);
+                    }
+                    if let Some(me) = app.me() {
+                        let uri = me.uri.clone();
+                        if pill(ui, &pal, "View profile", false).clicked() {
+                            app.act(Action::OpenExternal(crate::api::web_link(&uri)));
+                        }
+                    }
+                });
+            });
+            ui.add_space(10.0);
+            row(ui, &pal, "Client ID", "Your Spotify developer app. Change it by logging out and connecting again.", |ui| {
+                let id = &app.s.client_id;
+                let masked = if id.len() > 8 { format!("{}…{}", &id[..4], &id[id.len() - 4..]) } else { id.clone() };
+                ui.label(RichText::new(masked).monospace().color(pal.text_dim));
+            });
+            row(ui, &pal, "Spotify requirements", "Playback control needs Spotify Premium. Development-mode apps also need the app owner to have Premium and allow up to 5 listed users.", |ui| {
+                if link_label(ui, &pal, "Developer dashboard", theme::semibold(13.0), pal.accent_mid()).clicked() {
+                    app.act(Action::OpenExternal("https://developer.spotify.com/dashboard".into()));
+                }
+            });
+        });
+    }
 
     // Appearance
     section(ui, &pal, icon::PALETTE, "Appearance", |ui| {
@@ -323,6 +369,13 @@ pub fn settings(app: &mut App, ui: &mut Ui) {
                 app.act(Action::OpenExternal(config_dir().display().to_string()));
             }
         });
+        let mut on_start = crate::startup::is_enabled();
+        if switch_row(ui, &pal, "Start with Windows", "Open Rustify minimized when you sign in to your PC.", &mut on_start) {
+            match crate::startup::set(on_start) {
+                Ok(()) => app.toast(if on_start { "Rustify will start with Windows" } else { "Rustify won't start with Windows" }, ToastKind::Success),
+                Err(e) => app.toast(format!("Couldn't change startup: {e}"), ToastKind::Error),
+            }
+        }
         row(ui, &pal, "Keyboard shortcuts", "Press ? anywhere to see them.", |ui| {
             if pill(ui, &pal, "Show", false).clicked() {
                 app.act(Action::OpenModal(|| Modal::Shortcuts));
@@ -339,8 +392,29 @@ pub fn settings(app: &mut App, ui: &mut Ui) {
         });
     });
 
+    section(ui, &pal, icon::DISCORD_LOGO, "Discord", |ui| {
+        let mut on = app.s.discord_rpc;
+        if switch_row(ui, &pal, "Show what you're listening to", "Your Discord status shows “Listening to Rustify” with the song, artist, cover and time.", &mut on) {
+            app.s.discord_rpc = on;
+            app.dirty = true;
+        }
+        if app.s.discord_rpc {
+            row(ui, &pal, "Discord Application ID", "Discord needs an app to show a status: create one named “Rustify” in the Developer Portal (free) and paste its Application ID.", |ui| {
+                let valid = crate::discord::valid_app_id(&app.s.discord_app_id);
+                ui.label(RichText::new(if valid { icon::CHECK_CIRCLE } else { icon::WARNING_CIRCLE }).color(if valid { pal.success } else { pal.text_faint }));
+                if ui.add(egui::TextEdit::singleline(&mut app.s.discord_app_id).desired_width(190.0).hint_text("e.g. 1234567890123456789")).changed() {
+                    app.s.discord_app_id.retain(|c| c.is_ascii_digit());
+                    app.dirty = true;
+                }
+            });
+            if link_label(ui, &pal, &format!("{}  Open the Discord Developer Portal", icon::ARROW_SQUARE_OUT), theme::semibold(12.5), pal.accent_mid()).clicked() {
+                app.act(Action::OpenExternal("https://discord.com/developers/applications".into()));
+            }
+        }
+    });
+
     section(ui, &pal, icon::INFO, "About", |ui| {
-        row(ui, &pal, &format!("Rustify {}", env!("CARGO_PKG_VERSION")), "Created by Trampis, gvnx and Claude.", |ui| {
+        row(ui, &pal, &format!("Rustify {}", env!("CARGO_PKG_VERSION")), "Created by Trampis, Gvnx and Claude.", |ui| {
             if pill(ui, &pal, "About Rustify", false).clicked() {
                 app.act(Action::Nav(Route::About));
             }
@@ -518,7 +592,7 @@ pub fn about(app: &mut App, ui: &mut Ui) {
         ui.label(RichText::new("CREATED BY").font(theme::bold(11.0)).color(pal.text_faint));
         ui.add_space(6.0);
         ui.horizontal(|ui| {
-            let names = ["Trampis", "gvnx", "Claude"];
+            let names = ["Trampis", "Gvnx", "Claude"];
             let w: f32 = 3.0 * 130.0;
             ui.add_space((ui.available_width() - w) / 2.0);
             for n in names {

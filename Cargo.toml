@@ -1,9 +1,9 @@
 [package]
 name = "rustify"
-version = "1.0.0"
+version = "1.0.1"
 edition = "2024"
 description = "Rustify — a premium Spotify-connected desktop music player written in Rust"
-authors = ["Trampis", "gvnx", "Claude"]
+authors = ["Trampis", "Gvnx", "Claude"]
 license = "MIT"
 
 [dependencies]
@@ -24,6 +24,7 @@ dirs = "6"
 urlencoding = "2"
 global-hotkey = "0.11"
 parking_lot = "0.12"
+rodio = { version = "0.23", default-features = false, features = ["playback", "symphonia-mp3", "symphonia-aac", "symphonia-isomp4"] }
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 
 [target.'cfg(windows)'.dependencies]

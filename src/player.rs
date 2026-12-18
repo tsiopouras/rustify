@@ -58,6 +58,11 @@ pub struct Player {
     /// Set when a finished command reports something the app must react to.
     pub events: Vec<PlayerEvent>,
     pub preferred_device: Option<String>,
+    /// Play/pause the user asked for most recently; commands are re-sent until Spotify agrees,
+    /// so rapid clicking always ends in the state of the last click.
+    pub want_playing: Option<bool>,
+    want_since: Instant,
+    last_sent: Option<bool>,
 }
 
 #[derive(Clone, Debug)]
@@ -90,6 +95,9 @@ impl Default for Player {
             sleep: None,
             events: Vec::new(),
             preferred_device: None,
+            want_playing: None,
+            want_since: now,
+            last_sent: None,
         }
     }
 }
@@ -97,6 +105,16 @@ impl Default for Player {
 impl Player {
     pub fn item(&self) -> Option<&Track> {
         self.state.as_ref().and_then(|s| s.item.as_ref())
+    }
+
+    /// What the play button should show: the requested state while it's being applied.
+    pub fn shown_playing(&self) -> bool {
+        self.want_playing.unwrap_or_else(|| self.is_playing())
+    }
+
+    /// True while a play/pause request hasn't been confirmed by Spotify yet.
+    pub fn play_pending(&self) -> bool {
+        self.pending(CmdKind::Play) || self.pending(CmdKind::Pause) || self.want_playing.is_some_and(|w| w != self.is_playing())
     }
 
     pub fn is_playing(&self) -> bool {
@@ -217,8 +235,16 @@ impl Player {
                         self.queue = None;
                     }
                 }
-                Err(e) if e.reason() == "NO_ACTIVE_DEVICE" => self.events.push(PlayerEvent::NeedDevice),
+                // The device was already in the requested state (e.g. pause while paused).
+                Err(e) if e.reason() == "RESTRICTED" => {}
+                Err(e) if e.reason() == "NO_ACTIVE_DEVICE" => {
+                    self.want_playing = None;
+                    self.events.push(PlayerEvent::NeedDevice);
+                }
                 Err(e) => {
+                    if matches!(kind, CmdKind::Play | CmdKind::Pause) {
+                        self.want_playing = None;
+                    }
                     if kind == CmdKind::Seek {
                         self.pending_seek = None;
                     }
@@ -229,6 +255,19 @@ impl Player {
                 }
             }
             self.poll_soon(Duration::from_millis(300));
+        }
+
+        // Converge play/pause on the most recent request.
+        if let Some(want) = self.want_playing {
+            let busy = self.pending(CmdKind::Play) || self.pending(CmdKind::Pause);
+            if !busy {
+                if self.last_sent != Some(want) {
+                    self.dispatch_play_pause(sp, ctx, want);
+                } else if self.is_playing() == want || self.want_since.elapsed() > Duration::from_secs(6) {
+                    self.want_playing = None;
+                    self.last_sent = None;
+                }
+            }
         }
 
         // Throttled volume dragging.
@@ -306,7 +345,7 @@ impl Player {
             };
             let result = match attempt(&None) {
                 Err(e) if e.reason() == "NO_ACTIVE_DEVICE" => {
-                    let dev = pick_device(&sp.devices()?, preferred.as_deref()).ok_or(e)?;
+                    let dev = ensure_device(sp, preferred.as_deref())?;
                     attempt(&Some(dev))
                 }
                 r => r,
@@ -319,27 +358,32 @@ impl Player {
     }
 
     pub fn toggle(&mut self, sp: &Arc<Spotify>, ctx: &egui::Context) {
-        if self.pending(CmdKind::Play) || self.pending(CmdKind::Pause) {
-            return;
-        }
-        if self.is_playing() {
-            self.command(sp, ctx, CmdKind::Pause, "Couldn't pause", |sp| sp.pause());
-        } else if self.state.is_some() {
-            self.play(sp, ctx, PlayRequest::default());
-        } else {
-            // Nothing loaded on any device: resume on the preferred device if possible.
+        if self.state.is_none() {
+            // Nothing loaded anywhere: resume on this PC (starting Spotify there if needed).
+            if self.pending(CmdKind::Play) {
+                return;
+            }
             let preferred = self.preferred_device.clone();
             self.command(sp, ctx, CmdKind::Play, "Couldn't start playback", move |sp| {
-                let devices = sp.devices()?;
-                match pick_device(&devices, preferred.as_deref()) {
-                    Some(d) => sp.transfer(&d, true),
-                    None => Err(ApiError::Player {
-                        status: 404,
-                        reason: "NO_ACTIVE_DEVICE".into(),
-                        message: String::new(),
-                    }),
-                }
+                let d = ensure_device(sp, preferred.as_deref())?;
+                sp.transfer(&d, true)
             });
+            return;
+        }
+        let want = !self.shown_playing();
+        self.want_playing = Some(want);
+        self.want_since = Instant::now();
+        if !(self.pending(CmdKind::Play) || self.pending(CmdKind::Pause)) {
+            self.dispatch_play_pause(sp, ctx, want);
+        }
+    }
+
+    fn dispatch_play_pause(&mut self, sp: &Arc<Spotify>, ctx: &egui::Context, play: bool) {
+        self.last_sent = Some(play);
+        if play {
+            self.play(sp, ctx, PlayRequest::default());
+        } else {
+            self.command(sp, ctx, CmdKind::Pause, "Couldn't pause", |sp| sp.pause());
         }
     }
 
@@ -367,13 +411,59 @@ impl Player {
 
 pub fn pick_device(devices: &[Device], preferred: Option<&str>) -> Option<String> {
     let usable: Vec<&Device> = devices.iter().filter(|d| !d.is_restricted && d.id.is_some()).collect();
+    let here = this_pc_name().to_lowercase();
     usable
         .iter()
         .find(|d| d.id.as_deref() == preferred && preferred.is_some())
         .or_else(|| usable.iter().find(|d| d.is_active))
+        // Default to this computer.
+        .or_else(|| usable.iter().find(|d| !here.is_empty() && d.name.to_lowercase() == here))
         .or_else(|| usable.iter().find(|d| d.kind.eq_ignore_ascii_case("computer")))
         .or(usable.first())
         .and_then(|d| d.id.clone())
+}
+
+pub fn this_pc_name() -> String {
+    std::env::var("COMPUTERNAME")
+        .or_else(|_| std::fs::read_to_string("/etc/hostname"))
+        .map(|s| s.trim().to_string())
+        .unwrap_or_default()
+}
+
+/// Start the Spotify app on this computer, minimised, so it can be the playback device.
+pub fn launch_spotify() {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const NO_WINDOW: u32 = 0x0800_0000;
+        let classic = std::env::var("APPDATA").map(|a| std::path::PathBuf::from(a).join("Spotify").join("Spotify.exe"));
+        if let Ok(exe) = classic {
+            if exe.exists() && std::process::Command::new(exe).arg("--minimized").spawn().is_ok() {
+                return;
+            }
+        }
+        // Microsoft Store install: start it through its protocol handler.
+        let _ = std::process::Command::new("cmd").args(["/C", "start", "", "/min", "spotify:"]).creation_flags(NO_WINDOW).spawn();
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = std::process::Command::new("spotify").arg("--minimized").spawn();
+    }
+}
+
+/// A device to play on: an available one, or this PC after starting Spotify here.
+pub fn ensure_device(sp: &Spotify, preferred: Option<&str>) -> ApiResult<String> {
+    if let Some(d) = pick_device(&sp.devices()?, preferred) {
+        return Ok(d);
+    }
+    launch_spotify();
+    for _ in 0..20 {
+        std::thread::sleep(Duration::from_secs(1));
+        if let Some(d) = pick_device(&sp.devices()?, preferred) {
+            return Ok(d);
+        }
+    }
+    Err(ApiError::Player { status: 404, reason: "NO_ACTIVE_DEVICE".into(), message: String::new() })
 }
 
 pub fn fmt_ms(ms: u64) -> String {

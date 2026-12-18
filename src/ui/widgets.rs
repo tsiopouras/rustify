@@ -60,7 +60,7 @@ pub fn heart(ui: &mut Ui, pal: &Palette, saved: Option<bool>, busy: bool, size: 
     if busy {
         let t = ui.input(|i| i.time) as f32;
         p.circle_stroke(rect.center(), size * 0.75, Stroke::new(1.0, with_alpha(pal.accent, 0.3 + 0.3 * (t * 6.0).sin().abs())));
-        ui.ctx().request_repaint();
+        ui.ctx().request_repaint_after(std::time::Duration::from_millis(40));
     }
     let tip = match saved {
         Some(true) => "Remove from Your Library",
@@ -101,7 +101,7 @@ pub fn paint_play_button(ui: &Ui, pal: &Palette, rect: Rect, resp: &Response, pl
             .map(|i| rect.center() + Vec2::angled(a0 + i as f32 / 24.0 * 1.6) * (r + 3.5))
             .collect();
         p.add(egui::Shape::line(pts, Stroke::new(2.0, pal.text)));
-        ui.ctx().request_repaint();
+        ui.ctx().request_repaint_after(std::time::Duration::from_millis(40));
     }
 }
 
@@ -271,7 +271,7 @@ pub fn card(
     let height = width + 46.0;
     let (rect, _) = ui.allocate_exact_size(Vec2::new(width, height), Sense::hover());
     let resp = ui.interact(rect, id, Sense::click());
-    let hover = anim(ui, id.with("h"), resp.hovered());
+    let hover = anim(ui, id.with("h"), ui.rect_contains_pointer(rect));
     let p = ui.painter();
     p.rect_filled(rect, CornerRadius::same(10), theme::lerp_color(with_alpha(pal.surface, 0.0), pal.surface, hover));
     let art_rect = Rect::from_min_size(rect.min + Vec2::splat(pad), Vec2::splat(art_size));
@@ -379,7 +379,7 @@ pub fn loading(ui: &mut Ui, pal: &Palette, text: &str) {
         ui.add_space(12.0);
         ui.label(RichText::new(text).color(pal.text_dim));
     });
-    ui.ctx().request_repaint();
+    ui.ctx().request_repaint_after(std::time::Duration::from_millis(40));
 }
 
 /// A skeleton list while data loads.
@@ -395,7 +395,7 @@ pub fn skeleton_rows(ui: &mut Ui, pal: &Palette, n: usize, row_h: f32) {
         p.rect_filled(line(row_h * 0.3, 180.0 + (i % 3) as f32 * 40.0), 4, with_alpha(pal.text, a));
         p.rect_filled(line(row_h * 0.58, 110.0), 4, with_alpha(pal.text, a * 0.7));
     }
-    ui.ctx().request_repaint();
+    ui.ctx().request_repaint_after(std::time::Duration::from_millis(40));
 }
 
 pub fn empty_state(ui: &mut Ui, pal: &Palette, glyph: &str, title: &str, body: &str) {

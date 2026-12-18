@@ -88,6 +88,13 @@ pub fn lerp_color(a: Color32, b: Color32, t: f32) -> Color32 {
     )
 }
 
+/// Ease `a` toward `b`, snapping once within rounding distance so animations always finish.
+pub fn ease_color(a: Color32, b: Color32, k: f32) -> Color32 {
+    let next = lerp_color(a, b, k);
+    let close = next.to_array().iter().zip(b.to_array()).all(|(x, y)| x.abs_diff(y) <= 3);
+    if close || next == a { b } else { next }
+}
+
 pub fn with_alpha(c: Color32, alpha: f32) -> Color32 {
     let [r, g, b, a] = c.to_srgba_unmultiplied();
     Color32::from_rgba_unmultiplied(r, g, b, (a as f32 * alpha.clamp(0.0, 1.0)) as u8)

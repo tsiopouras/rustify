@@ -83,6 +83,16 @@ impl AccentId {
     }
 }
 
+/// Where music comes from.
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum MusicMode {
+    /// Your Spotify account, played through Spotify Connect (needs Premium).
+    #[default]
+    Spotify,
+    /// Free sources played by Rustify itself: Audius (full songs) and Deezer (previews).
+    Free,
+}
+
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum Density {
     Compact,
@@ -153,6 +163,42 @@ impl LibrarySort {
     }
 }
 
+/// Order of songs inside a playlist or Liked Songs.
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum TrackSort {
+    #[default]
+    Custom,
+    AddedNewest,
+    AddedOldest,
+    Title,
+    Artist,
+    Album,
+    Duration,
+}
+
+impl TrackSort {
+    pub const ALL: [TrackSort; 7] = [
+        TrackSort::Custom,
+        TrackSort::AddedNewest,
+        TrackSort::AddedOldest,
+        TrackSort::Title,
+        TrackSort::Artist,
+        TrackSort::Album,
+        TrackSort::Duration,
+    ];
+    pub fn name(self) -> &'static str {
+        match self {
+            TrackSort::Custom => "Custom order",
+            TrackSort::AddedNewest => "Recently added",
+            TrackSort::AddedOldest => "Oldest added",
+            TrackSort::Title => "Title",
+            TrackSort::Artist => "Artist",
+            TrackSort::Album => "Album",
+            TrackSort::Duration => "Duration",
+        }
+    }
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(default)]
 pub struct ShieldSettings {
@@ -185,6 +231,10 @@ impl Default for ShieldSettings {
 pub struct Settings {
     pub client_id: String,
     pub onboarding_done: bool,
+    pub mode: MusicMode,
+    pub free_volume: u32,
+    pub discord_rpc: bool,
+    pub discord_app_id: String,
 
     // Appearance
     pub theme: ThemeId,
@@ -202,6 +252,8 @@ pub struct Settings {
     pub library_view: LibraryView,
     pub library_sort: LibrarySort,
     pub pinned: Vec<String>,
+    /// Song order chosen per playlist (by URI).
+    pub track_sorts: std::collections::HashMap<String, TrackSort>,
     pub recent_searches: Vec<String>,
 
     // Playback
@@ -224,6 +276,10 @@ impl Default for Settings {
         Self {
             client_id: String::new(),
             onboarding_done: false,
+            mode: MusicMode::Spotify,
+            free_volume: 70,
+            discord_rpc: false,
+            discord_app_id: String::new(),
             theme: ThemeId::Ember,
             accent: AccentId::Ember,
             density: Density::Comfortable,
@@ -237,6 +293,7 @@ impl Default for Settings {
             library_view: LibraryView::Grid,
             library_sort: LibrarySort::Spotify,
             pinned: Vec::new(),
+            track_sorts: Default::default(),
             recent_searches: Vec::new(),
             media_keys: true,
             seek_step_secs: 10,

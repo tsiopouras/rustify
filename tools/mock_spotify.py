@@ -13,6 +13,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
 
 PORT = int(sys.argv[1]) if len(sys.argv) > 1 else 8899
+# Optional folder of .mp3 files (t0.mp3, t1.mp3, …) served as free-mode audio.
+MEDIA = sys.argv[2] if len(sys.argv) > 2 else None
 BASE = f"http://127.0.0.1:{PORT}"
 rnd = random.Random(7)
 
@@ -121,6 +123,17 @@ def lyrics_for(name, dur):
         t += 4.2
     return "\n".join(out)
 
+# Free-mode stand-ins (Audius: full songs, Deezer: previews). All made up.
+AUDIUS = [{"id": f"aud{i}", "title": f"{rnd.choice(WORDS)} {rnd.choice(NOUNS)}", "duration": 40, "genre": "Electronic",
+           "user": {"name": ARTISTS[i % 12], "handle": f"artist{i}"}, "permalink": f"/artist{i}/song-{i}",
+           "artwork": {"150x150": f"{BASE}/img/au{i}.png", "480x480": f"{BASE}/img/au{i}.png", "1000x1000": f"{BASE}/img/au{i}.png"},
+           "is_streamable": True} for i in range(8)]
+DEEZER = [{"id": 1000 + i, "title": tracks[i]["name"], "duration": 210, "readable": True, "explicit_lyrics": False,
+           "preview": f"{BASE}/media/t{i % 4}.mp3", "link": f"https://www.deezer.com/track/{1000 + i}",
+           "artist": {"name": tracks[i]["artists"][0]["name"]},
+           "album": {"title": tracks[i]["album"]["name"], "cover_small": f"{BASE}/img/al{i % 24}.png", "cover_xl": f"{BASE}/img/al{i % 24}.png"}}
+          for i in range(40)]
+
 class H(BaseHTTPRequestHandler):
     def log_message(self, *a): pass
 
@@ -151,6 +164,50 @@ class H(BaseHTTPRequestHandler):
             loc = f"{q['redirect_uri'][0]}?code=mock-code&state={q['state'][0]}"
             self.send_response(302); self.send_header("Location", loc); self.send_header("Content-Length", "0"); self.end_headers()
             return
+        if p.startswith("/media/") and MEDIA:
+            import os
+            f = os.path.join(MEDIA, os.path.basename(p))
+            if os.path.exists(f):
+                return self.send(200, raw=open(f, "rb").read(), ctype="audio/mpeg")
+            return self.send(404, {})
+        if p.startswith("/audius/v1"):
+            ap = p[len("/audius/v1"):]
+            qq = q.get("query", [""])[0].lower()
+            if ap == "/tracks/search":
+                return self.send(200, {"data": [t for t in AUDIUS if not qq or any(w in (t["title"] + " " + t["user"]["name"]).lower() for w in qq.split())]})
+            if ap == "/tracks/trending":
+                return self.send(200, {"data": AUDIUS})
+            m2 = re.match(r"/tracks/aud(\d+)/stream", ap)
+            if m2:  # like Audius: redirect to a storage node
+                self.send_response(302); self.send_header("Location", f"/media/t{int(m2.group(1)) % 4}.mp3"); self.send_header("Content-Length", "0"); self.end_headers()
+                return
+            return self.send(404, {})
+        if p.startswith("/deezer"):
+            dp = p[len("/deezer"):]
+            if dp == "/search":
+                qq = q.get("q", [""])[0].lower().replace('artist:', '').replace('track:', '').replace('"', '')
+                hits = [t for t in DEEZER if all(w in (t["title"] + " " + t["artist"]["name"]).lower() for w in qq.split())]
+                return self.send(200, {"data": hits[:25], "total": len(hits)})
+            m2 = re.match(r"/track/(\d+)$", dp)
+            if m2:
+                return self.send(200, next((t for t in DEEZER if t["id"] == int(m2.group(1))), {"error": {"code": 800, "message": "no data"}}))
+            m2 = re.match(r"/playlist/(\d+)$", dp)
+            if m2:
+                return self.send(200, {"title": "Deezer Mix", "tracks": {"data": DEEZER[:12]}})
+            return self.send(200, {"error": {"code": 800, "message": "no data"}})
+        if p == "/oembed":
+            u = q.get("url", [""])[0]
+            if "youtube" in u:
+                return self.send(200, {"title": f"{tracks[5]['artists'][0]['name']} - {tracks[5]['name']} (Official Video)", "author_name": "Somebody"})
+            m2 = re.search(r"track/track(\d+)", u)
+            if m2:
+                t = tracks[int(m2.group(1))]
+                return self.send(200, {"title": t["name"], "type": "rich"})
+            return self.send(404, {})
+        if p == "/lookup":
+            al = albums[0]
+            return self.send(200, {"results": [{"wrapperType": "collection", "collectionName": al["name"]}] + [
+                {"wrapperType": "track", "trackId": 9000 + i, "trackName": t["name"], "artistName": t["artists"][0]["name"]} for i, t in enumerate(tracks) if t["album"]["id"] == al["id"]]})
         if p == "/api/token":
             return self.send(200, {"access_token": "mock", "refresh_token": "mock-refresh", "expires_in": 3600})
         if p == "/api/get":
@@ -213,11 +270,12 @@ class H(BaseHTTPRequestHandler):
         mm = re.match(r"/shows/(\w+)$", p)
         if mm: return self.send(200, next(x for x in shows if x["id"] == mm.group(1)))
         if p == "/search":
-            qq = q.get("q", [""])[0].lower(); types = q.get("type", [""])[0].split(",")
+            qq = q.get("q", [""])[0].lower().replace("track:", " ").replace("artist:", " ").replace('"', " "); types = q.get("type", [""])[0].split(",")
             limit = int(q.get("limit", ["10"])[0])
             if limit > 10: return self.send(400, {"error": {"status": 400, "message": "Invalid limit"}})
             res = {}
-            if "track" in types: res["tracks"] = {"items": [t for t in tracks if qq in t["name"].lower() or qq in t["artists"][0]["name"].lower()][:limit]}
+            words = qq.split()
+            if "track" in types: res["tracks"] = {"items": [t for t in tracks if all(w in (t["name"] + " " + t["artists"][0]["name"]).lower() for w in words)][:limit]}
             if "artist" in types: res["artists"] = {"items": [a for a in artists if qq in a["name"].lower()][:limit]}
             if "album" in types: res["albums"] = {"items": [a for a in albums if qq in a["name"].lower() or qq in a["artists"][0]["name"].lower()][:limit]}
             if "playlist" in types: res["playlists"] = {"items": [None] + [{k: v for k, v in pl.items() if not k.startswith("_")} for pl in playlists if qq in pl["name"].lower()][:limit]}

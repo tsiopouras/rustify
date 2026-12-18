@@ -58,9 +58,18 @@ fn buttons(ui: &mut Ui, pal: &theme::Palette, primary: &str, enabled: bool, busy
 /// Returns false to close.
 fn body(app: &mut App, ui: &mut Ui, modal: &mut Modal) -> bool {
     let pal = app.pal;
-    let Some(sp) = app.sp.clone() else { return false };
+    if let Some(keep) = shared_body(app, ui, modal) {
+        return keep;
+    }
+    if app.free_mode() {
+        if let Some(keep) = free_body(app, ui, modal) {
+            return keep;
+        }
+    }
+    let sp_opt = app.sp.clone();
     match modal {
         Modal::CreatePlaylist { name, description, public, add, busy } => {
+            let Some(sp) = sp_opt.clone() else { return false };
             title(ui, &pal, if add.is_empty() { "Create playlist" } else { "New playlist" });
             let r = text_field(ui, &pal, name, "My playlist", false);
             if busy.is_none() && name.is_empty() {
@@ -110,6 +119,7 @@ fn body(app: &mut App, ui: &mut Ui, modal: &mut Modal) -> bool {
             true
         }
         Modal::EditPlaylist { id, name, description, public, busy } => {
+            let Some(sp) = sp_opt.clone() else { return false };
             title(ui, &pal, "Edit details");
             text_field(ui, &pal, name, "Name", false);
             ui.add_space(8.0);
@@ -176,6 +186,7 @@ fn body(app: &mut App, ui: &mut Ui, modal: &mut Modal) -> bool {
             !cancel
         }
         Modal::ConfirmRemove { uri, name, busy } => {
+            let Some(sp) = sp_opt.clone() else { return false };
             let kind = uri.split(':').nth(1).unwrap_or("");
             let owned_playlist = kind == "playlist"
                 && app.store.playlists.as_ref().is_some_and(|p| p.lock().items.iter().any(|pl| pl.uri == *uri && app.me().is_some_and(|m| m.id == pl.owner.id)));
@@ -300,6 +311,217 @@ fn body(app: &mut App, ui: &mut Ui, modal: &mut Modal) -> bool {
             !cancel
         }
         Modal::Palette { query, selected } => palette(app, ui, query, selected),
+        Modal::Import { .. } | Modal::PremiumPrompt => false,
+    }
+}
+
+/// Dialogs that look the same in both modes. `None` = not one of these.
+fn shared_body(app: &mut App, ui: &mut Ui, modal: &mut Modal) -> Option<bool> {
+    let pal = app.pal;
+    match modal {
+        Modal::PremiumPrompt => {
+            title(ui, &pal, "Spotify Premium not detected");
+            ui.add(egui::Label::new(RichText::new(
+                "Spotify only lets apps control playback for Premium accounts. You can switch Rustify to Free mode: it plays full-length songs from Audius right here, with your own local playlists — and you can import your Spotify playlists by link (each song is matched to a full version on Audius).",
+            ).color(pal.text_dim)).wrap());
+            ui.add_space(8.0);
+            ui.label(RichText::new("You can switch back any time in Settings → Music source.").small().color(pal.text_faint));
+            let mut keep = true;
+            ui.add_space(14.0);
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if pill(ui, &pal, "Switch to Free mode", true).clicked() {
+                    app.set_mode(crate::config::MusicMode::Free);
+                    app.toast("Free mode on — music now plays on this computer.", ToastKind::Success);
+                    keep = false;
+                }
+                ui.add_space(8.0);
+                if pill(ui, &pal, "Keep Spotify", false).clicked() {
+                    keep = false;
+                }
+            });
+            Some(keep)
+        }
+        Modal::Import { text, job } => {
+            let target = if app.free_mode() { "a Rustify playlist (Free mode)" } else { "a new playlist in your Spotify account" };
+            title(ui, &pal, "Import a playlist");
+            ui.add(egui::Label::new(RichText::new(format!("Paste a link or a song list. It becomes {target}.")).color(pal.text_dim)).wrap());
+            ui.add_space(8.0);
+            egui::Grid::new("import_sources").num_columns(2).spacing(Vec2::new(14.0, 4.0)).show(ui, |ui| {
+                for (svc, what) in [
+                    ("Spotify", "playlist or album link, or copied song links (Ctrl+A, Ctrl+C in Spotify)"),
+                    ("Deezer · Audius", "playlist, album or song link"),
+                    ("Apple Music", "album or song link (playlists aren't public)"),
+                    ("YouTube Music · SoundCloud", "song links, one per line"),
+                    ("Amazon Music & any app", "paste “Artist - Title” lines, or a CSV export"),
+                ] {
+                    ui.label(RichText::new(svc).font(crate::theme::semibold(12.5)).color(pal.text));
+                    ui.label(RichText::new(what).small().color(pal.text_dim));
+                    ui.end_row();
+                }
+            });
+            ui.add_space(8.0);
+            let busy = job.is_some();
+            ui.add_enabled_ui(!busy, |ui| {
+                egui::ScrollArea::vertical().max_height(160.0).show(ui, |ui| {
+                    ui.add(egui::TextEdit::multiline(text).hint_text("https://open.spotify.com/playlist/…\nRadiohead - No Surprises\n…").desired_rows(5).desired_width(f32::INFINITY));
+                });
+            });
+            if let Some(j) = job {
+                let (done, total) = (j.progress.done.load(std::sync::atomic::Ordering::Relaxed), j.progress.total.load(std::sync::atomic::Ordering::Relaxed));
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label(RichText::new(if total > 0 { format!("Matching songs… {done} / {total}") } else { "Reading…".into() }).color(pal.text_dim));
+                });
+                ui.ctx().request_repaint_after(std::time::Duration::from_millis(200));
+                if let Some(r) = j.promise.ready() {
+                    let msg = match r {
+                        Ok(crate::app::ImportOutcome::Local(imp)) => {
+                            let pl = crate::free::LocalPlaylist {
+                                id: crate::free::FreeLibrary::new_id(),
+                                name: imp.name.clone(),
+                                description: if imp.missing.is_empty() { String::new() } else { format!("{} songs weren't found", imp.missing.len()) },
+                                tracks: imp.tracks.clone(),
+                                source: imp.source.clone(),
+                            };
+                            let id = pl.id.clone();
+                            app.register_free(&imp.tracks);
+                            app.free_lib.playlists.insert(0, pl);
+                            app.save_free_lib();
+                            app.act(Action::Nav(Route::Playlist(format!("local:{id}"))));
+                            Ok(format!("Imported {} songs{}", imp.tracks.len(), missing_note(imp.missing.len())))
+                        }
+                        Ok(crate::app::ImportOutcome::Spotify { playlist, added, missing }) => {
+                            if let Some(sp) = app.sp.clone() {
+                                app.store.playlists = Some(crate::data::Pager::start(&sp, ui.ctx(), "/me/playlists?limit=50".into(), None));
+                            }
+                            app.act(Action::Nav(Route::Playlist(playlist.id.clone())));
+                            Ok(format!("Created “{}” with {added} songs{}", playlist.name, missing_note(missing.len())))
+                        }
+                        Err(e) => Err(e.clone()),
+                    };
+                    *job = None;
+                    match msg {
+                        Ok(m) => {
+                            app.toast(m, ToastKind::Success);
+                            return Some(false);
+                        }
+                        Err(e) => app.toast(e, ToastKind::Error),
+                    }
+                }
+            }
+            let (ok, cancel) = buttons(ui, &pal, "Import", !text.trim().is_empty(), busy);
+            if cancel {
+                return Some(false);
+            }
+            if ok && !busy {
+                *job = Some(app.start_import(ui.ctx(), text.clone()));
+            }
+            Some(true)
+        }
+        _ => None,
+    }
+}
+
+fn missing_note(n: usize) -> String {
+    if n == 0 { String::new() } else { format!(" ({n} not found)") }
+}
+
+/// Free-mode versions of the playlist dialogs (local library). `None` = not one of these.
+fn free_body(app: &mut App, ui: &mut Ui, modal: &mut Modal) -> Option<bool> {
+    let pal = app.pal;
+    match modal {
+        Modal::CreatePlaylist { name, description, add, .. } => {
+            title(ui, &pal, "New playlist");
+            let r = text_field(ui, &pal, name, "My playlist", false);
+            if name.is_empty() {
+                r.request_focus();
+            }
+            ui.add_space(8.0);
+            text_field(ui, &pal, description, "Add an optional description", true);
+            let submit = r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+            let (ok, cancel) = buttons(ui, &pal, "Create", !name.trim().is_empty(), false);
+            if cancel {
+                return Some(false);
+            }
+            if (ok || submit) && !name.trim().is_empty() {
+                let tracks = add.iter().filter_map(|u| app.free_tracks.get(u).cloned()).collect();
+                let pl = crate::free::LocalPlaylist { id: crate::free::FreeLibrary::new_id(), name: name.trim().into(), description: description.clone(), tracks, source: String::new() };
+                let id = pl.id.clone();
+                app.free_lib.playlists.insert(0, pl);
+                app.save_free_lib();
+                app.toast(format!("Created “{}”", name.trim()), ToastKind::Success);
+                app.act(Action::Nav(Route::Playlist(format!("local:{id}"))));
+                return Some(false);
+            }
+            Some(true)
+        }
+        Modal::EditPlaylist { id, name, description, .. } => {
+            title(ui, &pal, "Edit details");
+            text_field(ui, &pal, name, "Name", false);
+            ui.add_space(8.0);
+            text_field(ui, &pal, description, "Description", true);
+            let (ok, cancel) = buttons(ui, &pal, "Save", !name.trim().is_empty(), false);
+            if cancel {
+                return Some(false);
+            }
+            if ok {
+                if let Some(p) = app.free_lib.playlist_mut(id) {
+                    p.name = name.trim().to_string();
+                    p.description = description.clone();
+                }
+                app.save_free_lib();
+                app.toast("Playlist updated", ToastKind::Success);
+                return Some(false);
+            }
+            Some(true)
+        }
+        Modal::AddToPlaylist { uris, filter } => {
+            title(ui, &pal, "Add to playlist");
+            search_field(ui, &pal, filter, "Find a playlist", ui.available_width() - 30.0, Id::unique("atp_free"));
+            ui.add_space(8.0);
+            let f = filter.to_lowercase();
+            let lists: Vec<(String, String, usize, Option<String>)> = app
+                .free_lib
+                .playlists
+                .iter()
+                .filter(|p| p.name.to_lowercase().contains(&f))
+                .map(|p| (p.id.clone(), p.name.clone(), p.tracks.len(), p.image().map(str::to_owned)))
+                .collect();
+            let mut close = false;
+            egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
+                if row(app, ui, None, &format!("{}  New playlist", icon::PLUS), "") {
+                    app.act(Action::NewPlaylistWith(uris.clone()));
+                    close = true;
+                }
+                for (id, n, count, img) in lists {
+                    if row(app, ui, img.as_deref(), &n, &format!("{count} songs")) {
+                        app.act(Action::AddToPlaylist { playlist_id: id, playlist_name: n, uris: uris.clone() });
+                        close = true;
+                    }
+                }
+            });
+            let (_, cancel) = buttons(ui, &pal, "Done", false, false);
+            Some(!close && !cancel)
+        }
+        Modal::ConfirmRemove { uri, name, .. } => {
+            title(ui, &pal, "Delete playlist?");
+            ui.add(egui::Label::new(RichText::new(format!("“{name}” will be deleted from this computer. This can't be undone.")).color(pal.text_dim)).wrap());
+            let (ok, cancel) = buttons(ui, &pal, "Delete", true, false);
+            if cancel {
+                return Some(false);
+            }
+            if ok {
+                let id = uri.trim_start_matches("local:playlist:").to_string();
+                app.free_lib.playlists.retain(|p| p.id != id);
+                app.save_free_lib();
+                app.toast(format!("Deleted “{name}”"), ToastKind::Success);
+                app.act(Action::Nav(Route::Library));
+                return Some(false);
+            }
+            Some(true)
+        }
+        _ => None,
     }
 }
 
@@ -377,6 +599,7 @@ fn palette(app: &mut App, ui: &mut Ui, query: &mut String, selected: &mut usize)
         Entry { glyph: icon::DEVICES, label: "Choose device".into(), hint: "Action", action: Action::OpenModal(|| Modal::Devices) },
         Entry { glyph: icon::MOON_STARS, label: "Sleep timer".into(), hint: "Action", action: Action::OpenModal(|| Modal::SleepTimer) },
         Entry { glyph: icon::PLUS, label: "Create playlist".into(), hint: "Action", action: Action::NewPlaylistWith(Vec::new()) },
+        Entry { glyph: icon::DOWNLOAD_SIMPLE, label: "Import a playlist".into(), hint: "Action", action: Action::OpenModal(|| Modal::Import { text: String::new(), job: None }) },
         Entry { glyph: icon::KEYBOARD, label: "Keyboard shortcuts".into(), hint: "?", action: Action::OpenModal(|| Modal::Shortcuts) },
         Entry { glyph: icon::SIGN_OUT, label: "Log out".into(), hint: "Action", action: Action::SignOut },
     ];

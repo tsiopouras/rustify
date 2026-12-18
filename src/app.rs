@@ -4,6 +4,8 @@ use crate::api::*;
 use crate::auth;
 use crate::config::*;
 use crate::data::*;
+use crate::free::{self, FreeLibrary, FreeTrack};
+use crate::local::{LocalPlayer, Repeat};
 use crate::lyrics::{self, Lyrics};
 use crate::net::{self, Shield};
 use crate::player::*;
@@ -105,6 +107,20 @@ pub enum Modal {
     Palette { query: String, selected: usize },
     SleepTimer,
     Shortcuts,
+    Import { text: String, job: Option<ImportJob> },
+    PremiumPrompt,
+}
+
+pub enum ImportOutcome {
+    /// Free mode: a new local playlist.
+    Local(free::Imported),
+    /// Spotify mode: a new playlist in the user's Spotify account.
+    Spotify { playlist: Playlist, added: usize, missing: Vec<String> },
+}
+
+pub struct ImportJob {
+    pub progress: Arc<free::Progress>,
+    pub promise: Promise<Result<ImportOutcome, String>>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -205,7 +221,10 @@ pub struct App {
     pre_mini_size: Option<egui::Vec2>,
     pub fullscreen: bool,
     pub start: Instant,
+    /// A continuous ambient animation is on screen (capped at ~30 fps).
     pub wants_anim: bool,
+    /// A short transition is running (full frame rate).
+    pub wants_fast: bool,
     pub shield_input: String,
     last_lib_sync: Instant,
     hotkeys: Option<global_hotkey::GlobalHotKeyManager>,
@@ -229,6 +248,22 @@ pub struct App {
     pub backdrop: Vec<Color32>,
     /// Full-screen view: hide the lyrics column and show only the cover.
     pub overlay_hide_lyrics: bool,
+    size_checked: bool,
+    /// Phase of the moving artwork backdrop (advances only while playing).
+    pub drift: f32,
+    /// Start the next page at the top (pages otherwise remember where they were scrolled).
+    pub scroll_to_top: bool,
+    pub mini_at: Instant,
+    // Free mode
+    pub local: LocalPlayer,
+    pub free_lib: FreeLibrary,
+    /// Every free track the UI has seen, by URI (so lists of `Track`s can be played).
+    pub free_tracks: HashMap<String, FreeTrack>,
+    pub free_results: HashMap<String, Promise<Result<Vec<FreeTrack>, String>>>,
+    pub free_trending: Option<Promise<Result<Vec<FreeTrack>, String>>>,
+    pub premium_prompted: bool,
+    discord: Option<(String, std::sync::mpsc::Sender<crate::discord::Msg>)>,
+    discord_key: Option<(String, bool, i64)>,
 }
 
 impl App {
@@ -282,6 +317,7 @@ impl App {
             fullscreen: false,
             start: Instant::now(),
             wants_anim: false,
+            wants_fast: false,
             shield_input: String::new(),
             last_lib_sync: Instant::now(),
             hotkeys: None,
@@ -299,9 +335,24 @@ impl App {
             palettes: HashMap::new(),
             backdrop: Vec::new(),
             overlay_hide_lyrics: false,
+            size_checked: false,
+            drift: 0.0,
+            scroll_to_top: false,
+            mini_at: Instant::now(),
+            local: LocalPlayer::new(70),
+            free_lib: FreeLibrary::load(),
+            free_tracks: HashMap::new(),
+            free_results: HashMap::new(),
+            free_trending: None,
+            premium_prompted: false,
+            discord: None,
+            discord_key: None,
             s,
         };
         app.player.preferred_device = app.s.preferred_device.clone();
+        app.local.set_volume(app.s.free_volume);
+        let lib: Vec<FreeTrack> = app.free_lib.liked.iter().chain(app.free_lib.playlists.iter().flat_map(|p| p.tracks.iter())).cloned().collect();
+        app.register_free(&lib);
         // Restore a saved session; the access token is refreshed lazily on first use.
         if auth::valid_client_id(&app.s.client_id)
             && let Some(token) = auth::load_token() {
@@ -322,11 +373,12 @@ impl App {
         self.auth_error = None;
         let sp2 = sp.clone();
         self.store.me = Some(spawn(ctx, move || sp2.me()));
-        self.store.playlists = Some(Pager::start(&sp, ctx, "/me/playlists?limit=50".into(), None));
-        self.store.liked = Some(Pager::start(&sp, ctx, "/me/tracks?limit=50".into(), None));
-        self.store.albums = Some(Pager::start(&sp, ctx, "/me/albums?limit=50".into(), None));
-        self.store.artists = Some(Pager::start(&sp, ctx, "/me/following?type=artist&limit=50".into(), Some("artists")));
-        self.store.shows = Some(Pager::start(&sp, ctx, "/me/shows?limit=50".into(), None));
+        let ms = Duration::from_millis;
+        self.store.playlists = Some(Pager::start_delayed(&sp, ctx, "/me/playlists?limit=50".into(), None, ms(150)));
+        self.store.liked = Some(Pager::start_delayed(&sp, ctx, "/me/tracks?limit=50".into(), None, ms(500)));
+        self.store.albums = Some(Pager::start_delayed(&sp, ctx, "/me/albums?limit=50".into(), None, ms(900)));
+        self.store.artists = Some(Pager::start_delayed(&sp, ctx, "/me/following?type=artist&limit=50".into(), Some("artists"), ms(1300)));
+        self.store.shows = Some(Pager::start_delayed(&sp, ctx, "/me/shows?limit=50".into(), None, ms(1700)));
         self.sp = Some(sp);
     }
 
@@ -369,6 +421,43 @@ impl App {
         self.auth_error = reason;
     }
 
+    pub fn free_mode(&self) -> bool {
+        self.s.mode == MusicMode::Free
+    }
+
+    pub fn set_mode(&mut self, mode: MusicMode) {
+        if self.s.mode == mode {
+            return;
+        }
+        self.s.mode = mode;
+        self.s.onboarding_done = true;
+        self.dirty = true;
+        self.player.state = None;
+        self.route = Route::Home;
+        self.back.clear();
+        self.fwd.clear();
+        self.on_route_change();
+        if mode == MusicMode::Spotify {
+            self.local.stop();
+        }
+    }
+
+    /// Remember free tracks so any list showing them can play, like and queue them.
+    pub fn register_free(&mut self, tracks: &[FreeTrack]) {
+        for t in tracks {
+            let uri = t.uri();
+            let liked = self.free_lib.is_liked(&uri);
+            self.store.saved.insert(uri.clone(), liked);
+            self.free_tracks.entry(uri).or_insert_with(|| t.clone());
+        }
+    }
+
+    pub fn save_free_lib(&mut self) {
+        if let Err(e) = self.free_lib.save() {
+            self.toast(format!("Couldn't save your library: {e}"), ToastKind::Error);
+        }
+    }
+
     pub fn me(&self) -> Option<&User> {
         self.store.me.as_ref().and_then(|p| p.ready()).and_then(|r| r.as_ref().ok())
     }
@@ -404,6 +493,7 @@ impl App {
 
     fn on_route_change(&mut self) {
         self.route_at = Instant::now();
+        self.scroll_to_top = true;
         self.collection_filter.clear();
         self.discography_tab = 0;
         self.overlay = Overlay::None;
@@ -427,21 +517,14 @@ impl App {
     }
 
     fn run(&mut self, ctx: &egui::Context, a: Action) {
+        if self.free_mode() {
+            if let Some(a) = self.run_free(ctx, a) {
+                self.run_shared(ctx, a);
+            }
+            return;
+        }
         let Some(sp) = self.sp.clone() else { return };
         match a {
-            Action::Nav(r) => self.navigate(r),
-            Action::Back => {
-                if let Some(r) = self.back.pop() {
-                    self.fwd.push(std::mem::replace(&mut self.route, r));
-                    self.on_route_change();
-                }
-            }
-            Action::Forward => {
-                if let Some(r) = self.fwd.pop() {
-                    self.back.push(std::mem::replace(&mut self.route, r));
-                    self.on_route_change();
-                }
-            }
             Action::Play(req) => self.player.play(&sp, ctx, req),
             Action::TogglePlay => self.player.toggle(&sp, ctx),
             Action::Next => {
@@ -532,6 +615,38 @@ impl App {
                     self.toast("Link copied — without tracking parameters", ToastKind::Success);
                 }
             }
+            Action::Refresh => self.refresh_route(ctx, &sp),
+            Action::EditPlaylist(id) => {
+                if let Some(p) = self.store.playlist.get(&id).and_then(|p| p.ready()).and_then(|r| r.as_ref().ok()) {
+                    self.modal = Some(Modal::EditPlaylist {
+                        id,
+                        name: p.name.clone(),
+                        description: p.clean_description(),
+                        public: p.public.unwrap_or(false),
+                        busy: None,
+                    });
+                }
+            }
+            other => self.run_shared(ctx, other),
+        }
+    }
+
+    /// Actions that work the same in Spotify and Free mode.
+    fn run_shared(&mut self, ctx: &egui::Context, a: Action) {
+        match a {
+            Action::Nav(r) => self.navigate(r),
+            Action::Back => {
+                if let Some(r) = self.back.pop() {
+                    self.fwd.push(std::mem::replace(&mut self.route, r));
+                    self.on_route_change();
+                }
+            }
+            Action::Forward => {
+                if let Some(r) = self.fwd.pop() {
+                    self.back.push(std::mem::replace(&mut self.route, r));
+                    self.on_route_change();
+                }
+            }
             Action::CopyText(text, label) => {
                 ctx.copy_text(text);
                 self.toast(label, ToastKind::Success);
@@ -551,23 +666,11 @@ impl App {
                 }
                 self.dirty = true;
             }
-            Action::Refresh => self.refresh_route(ctx, &sp),
             Action::SetOverlay(o) => self.overlay = o,
             Action::ToggleSide(side) => {
                 self.side = if self.side == side { Side::None } else { side };
             }
             Action::OpenModal(f) => self.modal = Some(f()),
-            Action::EditPlaylist(id) => {
-                if let Some(p) = self.store.playlist.get(&id).and_then(|p| p.ready()).and_then(|r| r.as_ref().ok()) {
-                    self.modal = Some(Modal::EditPlaylist {
-                        id,
-                        name: p.name.clone(),
-                        description: p.clean_description(),
-                        public: p.public.unwrap_or(false),
-                        busy: None,
-                    });
-                }
-            }
             Action::NewPlaylistWith(uris) => {
                 self.modal = Some(Modal::CreatePlaylist {
                     name: String::new(),
@@ -585,6 +688,7 @@ impl App {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(self.fullscreen));
             }
             Action::SignOut => self.sign_out(None),
+            _ => {}
         }
     }
 
@@ -593,14 +697,17 @@ impl App {
             return;
         }
         self.mini = on;
+        // Both directions fade in: the mini player via `mini_at`, the full layout via `route_at`.
+        self.mini_at = Instant::now();
+        self.route_at = Instant::now();
         if on {
             self.pre_mini_size = Some(ctx.content_rect().size() * ctx.zoom_factor());
             if self.fullscreen {
                 self.fullscreen = false;
                 ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
             }
-            ctx.send_viewport_cmd(egui::ViewportCommand::MinInnerSize(egui::vec2(340.0, 120.0)));
-            ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(420.0, 132.0) * ctx.zoom_factor()));
+            ctx.send_viewport_cmd(egui::ViewportCommand::MinInnerSize(egui::vec2(380.0, 150.0)));
+            ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(460.0, 164.0) * ctx.zoom_factor()));
             ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(egui::WindowLevel::AlwaysOnTop));
         } else {
             ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(egui::WindowLevel::Normal));
@@ -669,14 +776,257 @@ impl App {
                 self.sign_in = None;
             }
 
-        let Some(sp) = self.sp.clone() else { return };
+        if self.free_mode() {
+            self.tick_free(ctx);
+        } else if let Some(sp) = self.sp.clone() {
+            if !self.tick_spotify(ctx, &sp) {
+                return;
+            }
+        } else {
+            return;
+        }
+        self.tick_common(ctx);
+    }
 
+    /// Free-mode bookkeeping: the local player feeds the shared playback state.
+    fn tick_free(&mut self, ctx: &egui::Context) {
+        let shield = self.shield.clone();
+        self.local.tick(ctx, &shield);
+        for e in std::mem::take(&mut self.local.errors) {
+            self.toast(e, ToastKind::Error);
+        }
+        // Volume set through the shared controls (slider, number box, keys).
+        if let Some(v) = self.player.volume_target.take() {
+            self.local.set_volume(v);
+            if v > 0 {
+                self.player.last_volume = Some(v);
+            }
+            self.s.free_volume = v;
+            self.dirty = true;
+        }
+        self.player.state = self.local.state();
+        self.player.fetched_at = Instant::now();
+        self.player.has_polled = true;
+        self.player.poll_error = None;
+        self.player.pending_seek = None;
+        if self.local.is_loading() {
+            self.wants_anim = true;
+        }
+        // Free search (debounced query is updated in tick_common).
+        if !self.search_query.is_empty() {
+            let key = self.search_query.clone();
+            if !self.free_results.contains_key(&key) {
+                let q = self.search_query.clone();
+                self.free_results.insert(key, spawn(ctx, move || free::search(&shield, &q)));
+                if self.free_results.len() > 30 {
+                    self.free_results.clear();
+                }
+            }
+        }
+    }
+
+    /// Play a free-mode request: a list of track URIs or a local playlist / liked context.
+    fn play_free(&mut self, ctx: &egui::Context, req: PlayRequest) {
+        let (list, context): (Vec<FreeTrack>, Option<String>) = match req.context_uri.as_deref() {
+            Some("local:liked") => (self.free_lib.liked.clone(), Some("local:liked".into())),
+            Some(c) if c.starts_with("local:playlist:") => {
+                let id = c.trim_start_matches("local:playlist:");
+                (self.free_lib.playlist(id).map(|p| p.tracks.clone()).unwrap_or_default(), Some(c.to_string()))
+            }
+            _ => (req.uris.iter().filter_map(|u| self.free_tracks.get(u).cloned()).collect(), None),
+        };
+        // Full songs only (older libraries may still hold previews).
+        let list: Vec<FreeTrack> = list.into_iter().filter(|t| !t.preview).collect();
+        if list.is_empty() {
+            self.toast("Nothing to play here yet.", ToastKind::Info);
+            return;
+        }
+        let start = req
+            .offset_uri
+            .as_ref()
+            .and_then(|u| list.iter().position(|t| t.uri() == *u))
+            .or(req.offset_position.map(|p| p as usize))
+            .unwrap_or(0);
+        if let Some(on) = req.shuffle {
+            self.local.shuffle = on;
+        }
+        let shield = self.shield.clone();
+        self.local.play_list(ctx, &shield, list, start, context);
+    }
+
+    /// Free-mode actions. Returns the action back when it isn't mode-specific.
+    fn run_free(&mut self, ctx: &egui::Context, a: Action) -> Option<Action> {
+        let shield = self.shield.clone();
+        match a {
+            Action::Play(req) => self.play_free(ctx, req),
+            Action::TogglePlay => self.local.toggle(ctx, &shield),
+            Action::Next => self.local.next(ctx, &shield, false),
+            Action::Prev => self.local.prev(ctx, &shield),
+            Action::SeekTo(ms) => self.local.seek(ms),
+            Action::SeekBy(d) => {
+                let ms = (self.local.progress_ms() as i64 + d).max(0) as u64;
+                self.local.seek(ms);
+            }
+            Action::VolumeBy(d) => self.player.set_volume((self.local.volume as i32 + d).clamp(0, 100) as u32),
+            Action::ToggleMute => {
+                let v = if self.local.volume > 0 { 0 } else { self.player.last_volume.unwrap_or(60).max(10) };
+                self.player.set_volume(v);
+            }
+            Action::ToggleShuffle => {
+                let on = !self.local.shuffle;
+                self.local.set_shuffle(on);
+            }
+            Action::CycleRepeat => {
+                self.local.repeat = match self.local.repeat {
+                    Repeat::Off => Repeat::All,
+                    Repeat::All => Repeat::One,
+                    Repeat::One => Repeat::Off,
+                }
+            }
+            Action::Transfer(_) => self.toast("Free mode plays on this computer.", ToastKind::Info),
+            Action::AddToQueue(uri, name) => {
+                if let Some(t) = self.free_tracks.get(&uri).cloned() {
+                    self.local.up_next.push(t);
+                    self.toast(format!("Added “{name}” to queue"), ToastKind::Success);
+                }
+            }
+            Action::SetSaved { uris, save, label, .. } => {
+                for u in &uris {
+                    if save {
+                        if let Some(t) = self.free_tracks.get(u).cloned().filter(|_| !self.free_lib.is_liked(u)) {
+                            self.free_lib.liked.insert(0, t);
+                        }
+                    } else {
+                        self.free_lib.liked.retain(|t| t.uri() != *u);
+                    }
+                    self.store.saved.insert(u.clone(), save);
+                }
+                self.save_free_lib();
+                self.toast(label, ToastKind::Success);
+            }
+            Action::AddToPlaylist { playlist_id, playlist_name, uris } => {
+                let tracks: Vec<FreeTrack> = uris.iter().filter_map(|u| self.free_tracks.get(u).cloned()).collect();
+                if let Some(p) = self.free_lib.playlist_mut(&playlist_id) {
+                    for t in tracks {
+                        if !p.tracks.iter().any(|x| x.uri() == t.uri()) {
+                            p.tracks.push(t);
+                        }
+                    }
+                    self.save_free_lib();
+                    self.toast(format!("Added to {playlist_name}"), ToastKind::Success);
+                }
+            }
+            Action::RemoveFromPlaylist { playlist_id, uris, .. } => {
+                if let Some(p) = self.free_lib.playlist_mut(&playlist_id) {
+                    p.tracks.retain(|t| !uris.contains(&t.uri()));
+                    self.save_free_lib();
+                    self.toast("Removed from playlist", ToastKind::Success);
+                }
+            }
+            Action::CopyLink(uri) => match self.free_tracks.get(&uri).map(|t| t.link.clone()).filter(|l| !l.is_empty()) {
+                Some(link) => {
+                    ctx.copy_text(link);
+                    self.toast("Link copied", ToastKind::Success);
+                }
+                None => self.toast("No link for this song.", ToastKind::Info),
+            },
+            Action::OpenExternal(target) if target.starts_with("audius:") || target.starts_with("deezer:") => {
+                if let Some(link) = self.free_tracks.get(&target).map(|t| t.link.clone()).filter(|l| !l.is_empty()) {
+                    let _ = open::that_detached(link);
+                }
+            }
+            Action::EditPlaylist(id) => {
+                if let Some(p) = self.free_lib.playlist(&id) {
+                    self.modal = Some(Modal::EditPlaylist { id, name: p.name.clone(), description: p.description.clone(), public: false, busy: None });
+                }
+            }
+            Action::Refresh => {
+                self.free_results.clear();
+                self.free_trending = None;
+            }
+            Action::SignOut => {}
+            other => return Some(other),
+        }
+        None
+    }
+
+    /// Keep Discord's "Listening to Rustify" status in step (only on real changes).
+    fn tick_discord(&mut self) {
+        let enabled = self.s.discord_rpc && crate::discord::valid_app_id(&self.s.discord_app_id);
+        match (&self.discord, enabled) {
+            (Some((id, tx)), true) if *id != self.s.discord_app_id => {
+                let _ = tx.send(crate::discord::Msg::Stop);
+                self.discord = None;
+            }
+            (Some((_, tx)), false) => {
+                let _ = tx.send(crate::discord::Msg::Stop);
+                self.discord = None;
+                self.discord_key = None;
+                return;
+            }
+            (None, true) => {
+                self.discord = Some((self.s.discord_app_id.clone(), crate::discord::spawn(self.s.discord_app_id.clone())));
+                self.discord_key = None;
+            }
+            _ => {}
+        }
+        let Some((_, tx)) = &self.discord else { return };
+        let now_ms = auth::now_secs() as i64 * 1000;
+        let item = self.player.item().cloned();
+        let playing = self.player.is_playing();
+        let start = now_ms - self.player.progress_ms() as i64;
+        let key = item.as_ref().map(|t| (t.uri.clone(), playing, start / 3000));
+        if key == self.discord_key {
+            return;
+        }
+        self.discord_key = key;
+        let presence = item.map(|t| crate::discord::Presence {
+            title: t.name.clone(),
+            artist: t.artist_line(),
+            album: t.album.as_ref().map(|a| a.name.clone()).unwrap_or_default(),
+            image: t.image(300).map(str::to_owned),
+            span: playing.then(|| (start, start + t.duration_ms as i64)),
+        });
+        let _ = tx.send(crate::discord::Msg::Set(presence));
+    }
+
+    /// Start importing a link or pasted list (Free mode → local playlist, Spotify mode → Spotify playlist).
+    pub fn start_import(&mut self, ctx: &egui::Context, text: String) -> ImportJob {
+        let progress = Arc::new(free::Progress::default());
+        let (p2, shield, sp) = (progress.clone(), self.shield.clone(), self.sp.clone());
+        let free_mode = self.free_mode();
+        let promise = spawn(ctx, move || {
+            if free_mode {
+                return free::import(&shield, sp.as_deref(), &text, &p2).map(ImportOutcome::Local);
+            }
+            let sp = sp.ok_or("Connect Spotify first.")?;
+            let (name, wanted) = match free::collect(&shield, Some(&sp), &text, &p2)? {
+                free::Collected::Wanted(n, w) => (n, w),
+                free::Collected::Ready(n, tracks) => (
+                    n,
+                    tracks.iter().map(|t| free::Wanted { title: t.title.clone(), artist: t.artist.clone(), isrc: None }).collect(),
+                ),
+            };
+            let (uris, missing) = free::match_all(&wanted, &p2, |w| free::spotify_match(&sp, w));
+            if uris.is_empty() {
+                return Err("None of those songs were found on Spotify.".into());
+            }
+            let playlist = sp.create_playlist(&name, "Imported with Rustify", false).map_err(|e| e.to_string())?;
+            sp.add_to_playlist(&playlist.id, &uris).map_err(|e| e.to_string())?;
+            Ok(ImportOutcome::Spotify { playlist, added: uris.len(), missing })
+        });
+        ImportJob { progress, promise }
+    }
+
+    /// Spotify-mode bookkeeping. Returns false when the session ended.
+    fn tick_spotify(&mut self, ctx: &egui::Context, sp: &Arc<Spotify>) -> bool {
+        let sp = sp.clone();
         // Session validity (first request result).
         if let Some(Some(Err(e))) = self.store.me.as_ref().map(|p| p.ready()) {
             match e {
                 ApiError::SessionExpired => {
                     self.sign_out(Some(e.to_string()));
-                    return;
+                    return false;
                 }
                 ApiError::Network(_)
                     // Retry profile later; the offline banner explains.
@@ -695,10 +1045,14 @@ impl App {
         }
         if let Some(ApiError::SessionExpired) = &self.player.poll_error {
             self.sign_out(Some(auth::REVOKED.into()));
-            return;
+            return false;
         }
         for ev in std::mem::take(&mut self.player.events) {
             match ev {
+                PlayerEvent::Error(_, e) if e.reason() == "PREMIUM_REQUIRED" && !self.premium_prompted => {
+                    self.premium_prompted = true;
+                    self.modal = Some(Modal::PremiumPrompt);
+                }
                 PlayerEvent::Error(label, e) => self.toast(format!("{label}. {e}"), ToastKind::Error),
                 PlayerEvent::Info(t) => self.toast(t, ToastKind::Success),
                 PlayerEvent::NeedDevice => {
@@ -734,9 +1088,25 @@ impl App {
             self.store.want_saved(&uri);
         }
 
+        // Spotify search (debounced query is updated in tick_common).
+        if !self.search_query.is_empty() && parse_spotify_link(&self.search_query).is_none() {
+            let key = format!("{}|{}", self.search_filter.types(), self.search_query);
+            if !self.store.search.contains_key(&key) {
+                let (sp2, q, types) = (sp.clone(), self.search_query.clone(), self.search_filter.types());
+                self.store.search.insert(key, spawn(ctx, move || sp2.search(&q, types)));
+                if self.store.search.len() > 40 {
+                    self.store.search.clear();
+                }
+            }
+        }
+        true
+    }
+
+    /// Bookkeeping shared by both modes: lyrics, colours, artwork memory, search input, settings.
+    fn tick_common(&mut self, ctx: &egui::Context) {
         // Lyrics: fetched only while a lyrics view is open (no listening data leaves otherwise).
         if self.lyrics_wanted && self.s.lyrics_enabled
-            && let Some(t) = self.player.item().filter(|t| !t.is_episode()) {
+            && let Some(t) = self.player.item().filter(|t| !t.is_episode() && !t.preview) {
                 let id = t.uri.clone();
                 if self.lyrics.as_ref().map(|(i, _)| i != &id).unwrap_or(true) {
                     let (title, artist, album, dur) = (
@@ -761,10 +1131,7 @@ impl App {
             .unwrap_or(self.pal.accent2);
         if self.tint != target {
             let k = if self.s.animations { 0.08 } else { 1.0 };
-            self.tint = theme::lerp_color(self.tint, target, k);
-            if self.tint.to_array().iter().zip(target.to_array()).all(|(a, b)| a.abs_diff(b) <= 2) {
-                self.tint = target;
-            }
+            self.tint = theme::ease_color(self.tint, target, k);
             ctx.request_repaint_after(Duration::from_millis(16));
         }
 
@@ -791,16 +1158,8 @@ impl App {
         {
             self.search_query = self.search_live.trim().to_string();
         }
-        if !self.search_query.is_empty() && parse_spotify_link(&self.search_query).is_none() {
-            let key = format!("{}|{}", self.search_filter.types(), self.search_query);
-            if !self.store.search.contains_key(&key) {
-                let (sp2, q, types) = (sp.clone(), self.search_query.clone(), self.search_filter.types());
-                self.store.search.insert(key, spawn(ctx, move || sp2.search(&q, types)));
-                if self.store.search.len() > 40 {
-                    self.store.search.clear();
-                }
-            }
-        }
+
+        self.tick_discord();
 
         // Settings persistence (debounced).
         if self.dirty && self.last_save.elapsed() > Duration::from_millis(600) {
@@ -1171,12 +1530,50 @@ pub fn relative_date(iso: &str) -> String {
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        if cfg!(debug_assertions) && std::env::var_os("RUSTIFY_FPS").is_some() {
+            // Debug aid: report repaint rate (the main driver of idle CPU use).
+            let n = ctx.data_mut(|d| {
+                let c = d.get_temp_mut_or_insert_with(egui::Id::unique("fps"), || (0u32, Instant::now()));
+                c.0 += 1;
+                if c.1.elapsed() >= Duration::from_secs(5) {
+                    let n = c.0;
+                    *c = (0, Instant::now());
+                    Some(n)
+                } else {
+                    None
+                }
+            });
+            if let Some(n) = n {
+                eprintln!("[fps] {:.1} route={:?} side={:?} overlay={:?}", n as f32 / 5.0, self.route, self.side, self.overlay);
+            }
+            if std::env::var_os("RUSTIFY_FPS_CAUSES").is_some() {
+                for c in ctx.repaint_causes() {
+                    eprintln!("[cause] {c}");
+                }
+            }
+        }
         self.apply_style(&ctx);
+        if !self.size_checked {
+            // A window closed while in mini-player mode is remembered at mini size: restore it.
+            self.size_checked = true;
+            if std::env::args().any(|a| a == "--minimized") {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+            }
+            let size = ctx.content_rect().size() * ctx.zoom_factor();
+            if size.x < 900.0 || size.y < 560.0 {
+                ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(1320.0, 840.0)));
+            }
+        }
         self.handle_input(&ctx);
         self.tick(&ctx);
         self.wants_anim = false;
+        self.wants_fast = false;
 
-        if self.sp.is_none() {
+        if !self.mini {
+            ui::titlebar::show(self, ui);
+            ui::titlebar::resize_edges(&ctx);
+        }
+        if self.sp.is_none() && !self.free_mode() {
             ui::onboarding::show(self, ui);
         } else if self.mini {
             ui::shell::mini_player(self, ui);
@@ -1188,10 +1585,13 @@ impl eframe::App for App {
 
         // Repaint cadence: smooth when something animates, otherwise just enough for the clock.
         let focused = ctx.input(|i| i.viewport().focused.unwrap_or(true));
-        let after = if self.wants_anim && focused {
+        // Repaint only as often as something on screen needs: idle is one frame per second.
+        let after = if self.wants_fast && focused {
             Duration::from_millis(16)
-        } else if self.player.is_playing() && focused {
-            Duration::from_millis(250)
+        } else if self.wants_anim {
+            Duration::from_millis(if focused { 33 } else { 100 })
+        } else if self.player.is_playing() {
+            Duration::from_millis(if focused { 250 } else { 1000 })
         } else {
             Duration::from_millis(1000)
         };

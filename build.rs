@@ -7,8 +7,8 @@ fn main() {
         res.set_icon("assets/icon.ico")
             .set("ProductName", "Rustify")
             .set("FileDescription", "Rustify — Music, refined.")
-            .set("CompanyName", "Trampis, gvnx & Claude")
-            .set("LegalCopyright", "Created by Trampis, gvnx and Claude");
+            .set("CompanyName", "Trampis, Gvnx & Claude")
+            .set("LegalCopyright", "Created by Trampis, Gvnx and Claude");
         if let Err(e) = res.compile() {
             println!("cargo:warning=could not embed Windows resources: {e}");
         }

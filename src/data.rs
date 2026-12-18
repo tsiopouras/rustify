@@ -41,12 +41,18 @@ impl<T> Clone for Pager<T> {
 
 impl<T: DeserializeOwned + Send + 'static> Pager<T> {
     pub fn start(sp: &Arc<Spotify>, ctx: &egui::Context, first: String, wrapper: Option<&'static str>) -> Self {
+        Self::start_delayed(sp, ctx, first, wrapper, Duration::ZERO)
+    }
+
+    /// Like `start`, but waits first — used to spread the burst of requests at sign-in.
+    pub fn start_delayed(sp: &Arc<Spotify>, ctx: &egui::Context, first: String, wrapper: Option<&'static str>, delay: Duration) -> Self {
         let inner = Arc::new(Mutex::new(PagerState { items: Vec::new(), total: None, done: false, error: None }));
         let weak: Weak<Mutex<PagerState<T>>> = Arc::downgrade(&inner);
         let (sp, ctx) = (sp.clone(), ctx.clone());
         std::thread::Builder::new()
             .name("rustify-pager".into())
             .spawn(move || {
+                std::thread::sleep(delay);
                 let mut url = Some(first);
                 let mut first_page = true;
                 while let Some(u) = url.take() {
@@ -69,6 +75,10 @@ impl<T: DeserializeOwned + Send + 'static> Pager<T> {
                                 s.done = true;
                             }
                         }
+                        // A list that still fails with a server error after the retries in
+                        // `Spotify::request` is shown as empty rather than as an error, when nothing
+                        // has loaded yet (Spotify answers 5xx for some empty libraries).
+                        Err(e) if e.status() >= 500 && s.items.is_empty() => s.done = true,
                         Err(e) => {
                             s.error = Some(e);
                             s.done = true;

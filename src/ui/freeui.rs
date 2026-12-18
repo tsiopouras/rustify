@@ -1,0 +1,252 @@
+//! Free mode screens: local library, Audius search (full songs), local playlists.
+
+use super::collection::{track_table, ListCtx, Row};
+use super::widgets::*;
+use crate::api::{PlayRequest, Track};
+use crate::app::*;
+use crate::data::spawn;
+use crate::free::{self, FreeTrack};
+use crate::theme::{self, with_alpha};
+use eframe::egui::{self, Align, Color32, Id, Layout, RichText, Ui, Vec2};
+use egui_phosphor::regular as icon;
+
+fn tracks(list: &[FreeTrack]) -> Vec<Track> {
+    list.iter().map(FreeTrack::to_track).collect()
+}
+
+fn mode_banner(app: &mut App, ui: &mut Ui) {
+    let pal = app.pal;
+    egui::Frame::new().fill(pal.surface).corner_radius(12).inner_margin(egui::Margin::symmetric(16, 12)).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new(icon::SPARKLE).size(18.0).color(pal.accent_mid()));
+            ui.label(RichText::new("Free mode").font(theme::bold(14.0)).color(pal.text));
+            ui.label(RichText::new("Full-length songs from Audius · playlists saved on this computer.").color(pal.text_dim));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if link_label(ui, &pal, "Use Spotify instead", theme::semibold(12.5), pal.accent_mid()).clicked() {
+                    app.act(Action::Nav(Route::Settings));
+                }
+            });
+        });
+    });
+}
+
+pub fn home(app: &mut App, ui: &mut Ui) {
+    let pal = app.pal;
+    app.page_tint = Some(app.tint);
+    ui.add_space(8.0);
+    ui.label(RichText::new("Welcome to Rustify").font(theme::black(32.0)).color(pal.text));
+    ui.add_space(10.0);
+    mode_banner(app, ui);
+    ui.add_space(12.0);
+    ui.horizontal(|ui| {
+        if pill(ui, &pal, &format!("{}  Import a playlist", icon::DOWNLOAD_SIMPLE), true).clicked() {
+            app.act(Action::OpenModal(|| Modal::Import { text: String::new(), job: None }));
+        }
+        if pill(ui, &pal, &format!("{}  New playlist", icon::PLUS), false).clicked() {
+            app.act(Action::NewPlaylistWith(Vec::new()));
+        }
+        if pill(ui, &pal, &format!("{}  Search", icon::MAGNIFYING_GLASS), false).clicked() {
+            app.act(Action::Nav(Route::Search));
+        }
+    });
+
+    if !app.free_lib.playlists.is_empty() || !app.free_lib.liked.is_empty() {
+        section_title(ui, &pal, "Your playlists", None);
+        library_grid(app, ui, true);
+    }
+
+    // Trending full-length songs on Audius.
+    {
+        if app.free_trending.is_none() {
+            let shield = app.shield.clone();
+            app.free_trending = Some(spawn(ui.ctx(), move || free::audius_trending(&shield)));
+        }
+        section_title(ui, &pal, "Trending on Audius — full songs", None);
+        match app.free_trending.as_ref().map(|p| p.ready().cloned()) {
+            Some(Some(Ok(list))) => {
+                app.register_free(&list);
+                let list: Vec<FreeTrack> = list.into_iter().take(30).collect();
+                let ts = tracks(&list);
+                let rows: Vec<Row> = ts.iter().enumerate().map(|(i, t)| Row { track: t, added: None, index: i }).collect();
+                let uris = ts.iter().map(|t| t.uri.clone()).collect();
+                track_table(app, ui, &rows, &ListCtx { uris, show_album: false, ..Default::default() });
+            }
+            Some(Some(Err(e))) => {
+                if error_state(ui, &pal, &e) {
+                    app.free_trending = None;
+                }
+            }
+            _ => skeleton_rows(ui, &pal, 5, 56.0),
+        }
+    }
+}
+
+/// Liked Songs + local playlists as cards.
+fn library_grid(app: &mut App, ui: &mut Ui, include_liked: bool) {
+    let mut items: Vec<(String, Route, String, String, Option<String>)> = Vec::new();
+    if include_liked {
+        items.push(("local:liked".into(), Route::Liked, "Liked Songs".into(), format!("{} songs", app.free_lib.liked.len()), None));
+    }
+    for p in &app.free_lib.playlists {
+        items.push((p.uri(), Route::Playlist(format!("local:{}", p.id)), p.name.clone(), format!("{} songs", p.tracks.len()), p.image().map(str::to_owned)));
+    }
+    grid(ui, items.len(), 168.0, |ui, i, w| {
+        let (uri, route, title, sub, img) = &items[i];
+        let playing = app.player.is_playing() && app.player.context_uri() == uri;
+        let out = card(app, ui, Id::unique(("free_card", uri)), img.as_deref(), title, sub, false, w, playing);
+        if out.open {
+            app.act(Action::Nav(route.clone()));
+        }
+        if out.play {
+            app.act(if playing { Action::TogglePlay } else { Action::Play(PlayRequest::context(uri)) });
+        }
+    });
+}
+
+pub fn search(app: &mut App, ui: &mut Ui) {
+    let pal = app.pal;
+    app.page_tint = Some(pal.surface_hover);
+    ui.add_space(6.0);
+    if app.search_query.is_empty() {
+        empty_state(ui, &pal, icon::MAGNIFYING_GLASS, "Search free music", "Full-length songs from Audius — independent artists, free to stream.");
+        return;
+    }
+    let Some(res) = app.free_results.get(&app.search_query).and_then(|p| p.ready()).cloned() else {
+        skeleton_rows(ui, &pal, 6, 56.0);
+        return;
+    };
+    let list = match res {
+        Ok(l) => l,
+        Err(e) => {
+            if error_state(ui, &pal, &e) {
+                app.free_results.remove(&app.search_query);
+            }
+            return;
+        }
+    };
+    if list.is_empty() {
+        empty_state(ui, &pal, icon::MAGNIFYING_GLASS, &format!("No results for “{}”", app.search_query), "Try different words — Free mode finds full songs on Audius.");
+        return;
+    }
+    app.register_free(&list);
+    section_title(ui, &pal, "Full songs · Audius", None);
+    let ts = tracks(&list);
+    let rows: Vec<Row> = ts.iter().enumerate().map(|(i, t)| Row { track: t, added: None, index: i }).collect();
+    let uris = ts.iter().map(|t| t.uri.clone()).collect();
+    track_table(app, ui, &rows, &ListCtx { uris, show_album: true, ..Default::default() });
+}
+
+pub fn library(app: &mut App, ui: &mut Ui) {
+    let pal = app.pal;
+    ui.add_space(6.0);
+    ui.horizontal(|ui| {
+        ui.label(RichText::new("Your Library").font(theme::black(32.0)).color(pal.text));
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            if pill(ui, &pal, &format!("{}  New playlist", icon::PLUS), false).clicked() {
+                app.act(Action::NewPlaylistWith(Vec::new()));
+            }
+            if pill(ui, &pal, &format!("{}  Import", icon::DOWNLOAD_SIMPLE), true).clicked() {
+                app.act(Action::OpenModal(|| Modal::Import { text: String::new(), job: None }));
+            }
+        });
+    });
+    ui.add_space(12.0);
+    library_grid(app, ui, true);
+    if app.free_lib.playlists.is_empty() {
+        empty_state(ui, &pal, icon::PLAYLIST, "No playlists yet", "Import one from Spotify, Deezer, Apple Music, YouTube… or create your own.");
+    }
+}
+
+/// Liked Songs (`id == None`) or a local playlist.
+pub fn collection(app: &mut App, ui: &mut Ui, id: Option<&str>) {
+    let pal = app.pal;
+    let (name, desc, list, uri) = match id {
+        None => ("Liked Songs".to_string(), String::new(), app.free_lib.liked.clone(), "local:liked".to_string()),
+        Some(id) => match app.free_lib.playlist(id) {
+            Some(p) => (p.name.clone(), p.description.clone(), p.tracks.clone(), p.uri()),
+            None => {
+                empty_state(ui, &pal, icon::PLAYLIST, "Playlist not found", "It may have been deleted.");
+                return;
+            }
+        },
+    };
+    app.register_free(&list);
+    let art = list.iter().find_map(|t| t.image_small.clone());
+    if let Some(u) = &art {
+        if let Some(c) = app.color_for(ui.ctx(), u) {
+            app.page_tint = Some(c);
+        }
+    }
+    ui.add_space(12.0);
+    ui.horizontal(|ui| {
+        let size = 200.0;
+        let (rect, _) = ui.allocate_exact_size(Vec2::splat(size), egui::Sense::hover());
+        ui.painter().rect_filled(rect.translate(Vec2::new(0.0, 10.0)).shrink(6.0), 12, Color32::from_black_alpha(110));
+        if id.is_none() {
+            super::shell::liked_art(ui.painter(), &pal, rect, 10);
+        } else {
+            paint_art(app, ui, rect, list.iter().find_map(|t| t.image.as_deref()), 10, icon::PLAYLIST);
+        }
+        ui.add_space(22.0);
+        ui.vertical(|ui| {
+            ui.add_space(50.0);
+            ui.label(RichText::new("Playlist · on this computer").font(theme::semibold(13.0)).color(pal.text));
+            ui.add(egui::Label::new(RichText::new(&name).font(theme::black(if name.len() > 22 { 40.0 } else { 56.0 })).color(pal.text)).wrap());
+            if !desc.is_empty() {
+                ui.label(RichText::new(&desc).color(pal.text_dim));
+            }
+            ui.label(RichText::new(format!("{} songs", list.len())).color(pal.text_dim));
+        });
+    });
+    ui.add_space(18.0);
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 14.0;
+        let here = app.player.context_uri() == uri;
+        if play_button(ui, &pal, 56.0, here && app.player.shown_playing(), false).clicked() {
+            app.act(if here { Action::TogglePlay } else { Action::Play(PlayRequest::context(&uri)) });
+        }
+        if icon_button(ui, &pal, icon::SHUFFLE, 24.0, false, "Shuffle play").clicked() {
+            app.act(Action::Play(PlayRequest { shuffle: Some(true), ..PlayRequest::context(&uri) }));
+        }
+        if let Some(id) = id {
+            let more = icon_button(ui, &pal, icon::DOTS_THREE, 24.0, false, "More options");
+            let (id, name2) = (id.to_string(), name.clone());
+            egui::Popup::menu(&more).show(|ui| {
+                if menu_item(ui, icon::PENCIL_SIMPLE, "Edit details").clicked() {
+                    app.act(Action::EditPlaylist(id.clone()));
+                    ui.close();
+                }
+                if menu_item(ui, icon::TRASH, "Delete playlist").clicked() {
+                    app.act(Action::ConfirmRemove(format!("local:playlist:{id}"), name2.clone()));
+                    ui.close();
+                }
+            });
+        }
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            search_field(ui, &pal, &mut app.collection_filter, "Search in list", 200.0, Id::unique("free_coll_filter"));
+        });
+    });
+    ui.add_space(12.0);
+    if list.is_empty() {
+        empty_state(ui, &pal, icon::MUSIC_NOTES, "Nothing here yet", "Search for songs and use “Add to playlist”, or like them with the heart.");
+        return;
+    }
+    let f = app.collection_filter.to_lowercase();
+    let list: Vec<FreeTrack> = list.into_iter().filter(|t| !t.preview).collect();
+    let ts = tracks(&list);
+    let rows: Vec<Row> = ts
+        .iter()
+        .enumerate()
+        .filter(|(_, t)| f.is_empty() || t.name.to_lowercase().contains(&f) || t.artist_line().to_lowercase().contains(&f))
+        .map(|(i, t)| Row { track: t, added: None, index: i })
+        .collect();
+    let lctx = ListCtx {
+        context_uri: Some(uri.clone()),
+        playlist: id.map(|id| (id.to_string(), String::new(), name.clone())),
+        show_album: true,
+        ..Default::default()
+    };
+    track_table(app, ui, &rows, &lctx);
+    let _ = with_alpha;
+}

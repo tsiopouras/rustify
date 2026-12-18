@@ -37,6 +37,7 @@ pub enum HostKind {
     Spotify,
     Artwork,
     Lyrics,
+    FreeMusic,
     AdOrTracker,
     Unknown,
 }
@@ -47,6 +48,7 @@ impl HostKind {
             HostKind::Spotify => "Spotify API",
             HostKind::Artwork => "Artwork",
             HostKind::Lyrics => "Lyrics",
+            HostKind::FreeMusic => "Music services",
             HostKind::AdOrTracker => "Ads & tracking",
             HostKind::Unknown => "Other",
         }
@@ -124,8 +126,20 @@ pub fn classify(host: &str) -> HostKind {
         return HostKind::AdOrTracker;
     }
     match host {
-        "api.spotify.com" | "accounts.spotify.com" | "127.0.0.1" | "localhost" => HostKind::Spotify,
+        "api.spotify.com" | "accounts.spotify.com" | "open.spotify.com" | "127.0.0.1" | "localhost" => HostKind::Spotify,
         "lrclib.net" => HostKind::Lyrics,
+        h if h == "audius.co"
+            || h.ends_with(".audius.co")
+            || h == "api.deezer.com"
+            || h.ends_with(".deezer.com")
+            || h.ends_with(".dzcdn.net")
+            // Public lookup / embed-info endpoints used by playlist import.
+            || h == "itunes.apple.com"
+            || h == "www.youtube.com"
+            || h == "soundcloud.com" =>
+        {
+            HostKind::FreeMusic
+        }
         h if h.ends_with(".scdn.co") || h.ends_with(".spotifycdn.com") => HostKind::Artwork,
         _ => HostKind::Unknown,
     }
@@ -151,6 +165,9 @@ pub struct ShieldStats {
 
 pub struct Shield {
     pub settings: RwLock<ShieldSettings>,
+    /// Storage/CDN hosts that a free-music API pointed us to (Audius spreads files across
+    /// independently run nodes). Only reachable because a trusted service named them.
+    pub trusted: RwLock<std::collections::HashSet<String>>,
     pub lyrics_enabled: RwLock<bool>,
     pub stats: Mutex<ShieldStats>,
 }
@@ -159,15 +176,31 @@ impl Shield {
     pub fn new(settings: ShieldSettings, lyrics_enabled: bool) -> Arc<Self> {
         Arc::new(Self {
             settings: RwLock::new(settings),
+            trusted: RwLock::new(Default::default()),
             lyrics_enabled: RwLock::new(lyrics_enabled),
             stats: Mutex::new(ShieldStats::default()),
         })
     }
 
     /// Decide whether a request may leave the app. Every request is recorded.
+    /// Trust the host of a URL returned by a free-music API (e.g. an Audius artwork node).
+    pub fn trust_url(&self, url: &str) {
+        let host = host_of(url);
+        if !host.is_empty() && classify(&host) == HostKind::Unknown {
+            self.trusted.write().insert(host);
+        }
+    }
+
+    fn kind_of(&self, host: &str) -> HostKind {
+        match classify(host) {
+            HostKind::Unknown if self.trusted.read().contains(host) => HostKind::FreeMusic,
+            k => k,
+        }
+    }
+
     pub fn check(&self, url: &str) -> Result<(), String> {
         let host = host_of(url);
-        let kind = classify(&host);
+        let kind = self.kind_of(&host);
         let verdict = self.verdict(&host, kind);
         let mut stats = self.stats.lock();
         let (blocked, reason) = match verdict {
@@ -208,6 +241,7 @@ impl Shield {
             HostKind::Artwork => Ok(()),
             HostKind::Lyrics if !*self.lyrics_enabled.read() => Err("lyrics are off"),
             HostKind::Lyrics => Ok(()),
+            HostKind::FreeMusic => Ok(()),
             HostKind::Unknown if s.strict => Err("not needed by Rustify (strict mode)"),
             HostKind::Unknown => Ok(()),
         }
@@ -257,6 +291,60 @@ pub fn fetch_art(shield: &Shield, url: &str) -> Result<Vec<u8>, String> {
         let _ = std::fs::rename(&tmp, &path);
     }
     Ok(bytes)
+}
+
+/// Agent that never follows redirects by itself, so every hop can pass the Shield.
+fn media_agent() -> &'static ureq::Agent {
+    static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
+    AGENT.get_or_init(|| {
+        let _ = agent(); // installs the TLS provider
+        ureq::Agent::config_builder()
+            .http_status_as_error(false)
+            .max_redirects(0)
+            .timeout_global(Some(Duration::from_secs(90)))
+            .user_agent(APP_UA)
+            .build()
+            .into()
+    })
+}
+
+/// Download an audio file, following up to 5 redirects. Each hop is checked by the Shield;
+/// hops that a trusted music service redirects to are trusted for that download.
+pub fn fetch_media(shield: &Shield, url: &str) -> Result<Vec<u8>, String> {
+    let mut url = url.to_string();
+    for _ in 0..6 {
+        shield.check(&url)?;
+        let mut resp = media_agent().get(&url).call().map_err(|e| format!("Couldn't download the song: {e}"))?;
+        let status = resp.status().as_u16();
+        if (300..400).contains(&status) {
+            let next = resp
+                .headers()
+                .get("location")
+                .and_then(|v| v.to_str().ok())
+                .ok_or("The music service sent a broken redirect.")?
+                .to_string();
+            let next = if next.starts_with('/') {
+                let base = url.split('/').take(3).collect::<Vec<_>>().join("/");
+                format!("{base}{next}")
+            } else {
+                next
+            };
+            shield.trust_url(&next);
+            url = next;
+            continue;
+        }
+        if !(200..300).contains(&status) {
+            return Err(format!("The music service returned HTTP {status} for this song."));
+        }
+        return resp
+            .body_mut()
+            .with_config()
+            // shortcut: whole file is downloaded before playing (long DJ mixes can be 100+ MB), stream progressively if start-up delay matters.
+            .limit(300 * 1024 * 1024)
+            .read_to_vec()
+            .map_err(|e| format!("Download interrupted: {e}"));
+    }
+    Err("Too many redirects.".into())
 }
 
 pub fn art_cache_size() -> u64 {

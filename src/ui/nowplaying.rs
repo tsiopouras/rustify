@@ -15,7 +15,14 @@ use egui_phosphor::regular as icon;
 pub fn side_panel(app: &mut App, ui: &mut Ui) {
     let pal = app.pal;
     let card = ui.max_rect();
-    ui.painter().rect_filled(card, 12, pal.bg);
+    if app.side == Side::Lyrics {
+        // Lyrics sit on the cover's colours, like the full-screen view.
+        let mut c = ui.new_child(UiBuilder::new().max_rect(card));
+        c.set_clip_rect(card);
+        backdrop(app, &c, card);
+    } else {
+        ui.painter().rect_filled(card, 12, pal.bg);
+    }
     let mut inner = ui.new_child(UiBuilder::new().max_rect(card.shrink(14.0)).layout(Layout::top_down(Align::Min)));
     let ui = &mut inner;
     ui.horizontal(|ui| {
@@ -57,6 +64,10 @@ pub fn side_panel(app: &mut App, ui: &mut Ui) {
 fn now_playing_card(app: &mut App, ui: &mut Ui) {
     let pal = app.pal;
     let Some(t) = app.player.item().cloned() else {
+        if app.free_mode() {
+            empty_state(ui, &pal, icon::MUSIC_NOTES, "Nothing playing", "Pick a song, or import a playlist.");
+            return;
+        }
         empty_state(ui, &pal, icon::MUSIC_NOTES, "Nothing playing", "Start something on any device and it shows up here.");
         ui.vertical_centered(|ui| {
             ui.add_space(12.0);
@@ -102,6 +113,8 @@ fn now_playing_card(app: &mut App, ui: &mut Ui) {
         app.act(Action::AddToPlaylistPicker(vec![t.uri.clone()]));
     }
     ui.add_space(14.0);
+    lyrics_card(app, ui, &t);
+    ui.add_space(10.0);
     info_card(ui, &pal, |ui| {
         ui.label(RichText::new("About this track").font(theme::bold(15.0)).color(pal.text));
         ui.add_space(6.0);
@@ -155,6 +168,45 @@ fn now_playing_card(app: &mut App, ui: &mut Ui) {
         }
 }
 
+/// A live preview of the lyrics inside Now Playing; click to open the Lyrics tab.
+fn lyrics_card(app: &mut App, ui: &mut Ui, t: &Track) {
+    if !app.s.lyrics_enabled || t.is_episode() || t.preview {
+        return;
+    }
+    app.lyrics_wanted = true;
+    let Some((_, p)) = app.lyrics.as_ref().filter(|(id, _)| *id == t.uri) else { return };
+    let lines: Vec<(String, f32)> = match p.ready() {
+        Some(Ok(Lyrics::Synced(lines))) => {
+            let pos = (app.player.progress_ms() as i64 + app.s.lyrics_offset_ms + 150).max(0) as u64;
+            let c = current_line(lines, pos).unwrap_or(0);
+            (c.saturating_sub(1)..(c + 3).min(lines.len()))
+                .map(|i| (if lines[i].text.is_empty() { "♪".to_string() } else { lines[i].text.clone() }, if i == c { 1.0 } else { 0.45 }))
+                .collect()
+        }
+        Some(Ok(Lyrics::Plain(text))) => text.lines().filter(|l| !l.trim().is_empty()).take(4).map(|l| (l.to_string(), 0.85)).collect(),
+        _ => return,
+    };
+    let tint = theme::lerp_color(app.tint, Color32::BLACK, 0.35);
+    let resp = Frame::new().fill(tint).corner_radius(12).inner_margin(Margin::same(16)).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Lyrics").font(theme::bold(15.0)).color(Color32::WHITE));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.label(RichText::new(format!("Open  {}", icon::CARET_RIGHT)).font(theme::semibold(12.5)).color(with_alpha(Color32::WHITE, 0.75)));
+            });
+        });
+        ui.add_space(8.0);
+        for (text, a) in &lines {
+            ui.add(egui::Label::new(RichText::new(text).font(theme::black(19.0)).color(with_alpha(Color32::WHITE, *a))).wrap());
+            ui.add_space(4.0);
+        }
+    });
+    let r = ui.interact(resp.response.rect, Id::unique("np_lyrics_card"), Sense::click());
+    if r.on_hover_cursor(CursorIcon::PointingHand).on_hover_text("Open lyrics").clicked() {
+        app.side = Side::Lyrics;
+    }
+}
+
 fn info_card(ui: &mut Ui, pal: &theme::Palette, f: impl FnOnce(&mut Ui)) {
     Frame::new().fill(pal.surface).corner_radius(10).inner_margin(Margin::same(14)).show(ui, |ui| {
         ui.set_width(ui.available_width());
@@ -178,6 +230,20 @@ pub fn audio_quality_card(app: &mut App, ui: &mut Ui) {
             ui.label(RichText::new("Audio quality").font(theme::bold(15.0)).color(pal.text));
         });
         ui.add_space(4.0);
+        if app.free_mode() {
+            let src = app.local.current().map(|t| (t.source.label(), t.preview));
+            let text = match src {
+                Some((_, true)) => "Previews aren't played in Free mode.".to_string(),
+                Some((name, false)) => format!("Full-length stream from {name}, decoded by Rustify on this computer."),
+                None => "Rustify plays free-mode music itself, on this computer.".into(),
+            };
+            ui.add(egui::Label::new(RichText::new(text).color(pal.text_dim).size(12.5)).wrap());
+            if let Some(f) = &app.local.format {
+                ui.add_space(4.0);
+                ui.label(RichText::new(format!("Decoded: {f}")).font(theme::semibold(12.5)).color(pal.text));
+            }
+            return;
+        }
         let device = app.player.device().cloned();
         match device {
             Some(d) => {
@@ -229,6 +295,28 @@ fn ensure_queue(app: &mut App, ctx: &egui::Context) {
 
 fn queue_view(app: &mut App, ui: &mut Ui) {
     let pal = app.pal;
+    if app.free_mode() {
+        ui.label(RichText::new("Now playing").font(theme::bold(15.0)).color(pal.text));
+        ui.add_space(4.0);
+        match app.local.current().map(|t| t.to_track()) {
+            Some(t) => mini_track(app, ui, &t),
+            None => {
+                ui.label(RichText::new("Nothing playing").color(pal.text_dim));
+            }
+        }
+        ui.add_space(12.0);
+        ui.label(RichText::new("Next up").font(theme::bold(15.0)).color(pal.text));
+        ui.add_space(4.0);
+        let next = app.local.queue_view();
+        if next.is_empty() {
+            ui.label(RichText::new("Nothing queued. Right-click any song → Add to queue.").color(pal.text_dim));
+        }
+        for (i, t) in next.iter().enumerate() {
+            let t = t.to_track();
+            ui.push_id(i, |ui| mini_track(app, ui, &t));
+        }
+        return;
+    }
     ensure_queue(app, ui.ctx());
     match app.player.queue.as_ref().map(|p| p.ready().cloned()) {
         Some(Some(Ok(q))) => {
@@ -291,6 +379,10 @@ pub fn lyrics_view(app: &mut App, ui: &mut Ui, big: bool) {
         lyrics_message(ui, &pal, icon::MICROPHONE, "No lyrics for podcasts", "", big);
         return;
     }
+    if track.preview {
+        lyrics_message(ui, &pal, icon::MICROPHONE_SLASH, "No lyrics for previews", "A 30-second preview starts mid-song, so timed lyrics can't line up with it.", big);
+        return;
+    }
     let state = app.lyrics.as_ref().filter(|(id, _)| *id == track.uri).map(|(_, p)| p.ready().cloned());
     let lyrics = match state {
         Some(Some(Ok(l))) => l,
@@ -313,20 +405,51 @@ pub fn lyrics_view(app: &mut App, ui: &mut Ui, big: bool) {
     let fs = if big { 40.0 * scale } else { 22.0 * scale };
     let gap = if big { 22.0 } else { 12.0 };
     let align = if app.s.lyrics_centered && !big { Align::Center } else { Align::Min };
-    // On an artwork backdrop, inactive lines are translucent white; on the theme, dimmed text.
-    let base = if big { Color32::WHITE } else { pal.text };
+    // Lyrics always sit on the cover-coloured backdrop: translucent white reads best there.
+    let base = Color32::WHITE;
     match &lyrics {
         Lyrics::Synced(lines) => {
             let pos = (app.player.progress_ms() as i64 + app.s.lyrics_offset_ms + 150).max(0) as u64;
             let cur = current_line(lines, pos);
-            if app.player.is_playing() || app.s.animations {
+            // Line fades are timed here rather than with egui's animations, which repaint at the
+            // display's full rate; this keeps lyrics within the app's ~30 fps animation budget.
+            let key = Id::unique(("lyrics_line_change", big));
+            let now_t = ui.input(|i| i.time);
+            // Stored: (line shown, line before it, when it changed).
+            let (stored, mut prev_cur, mut changed_at) = ui.ctx().data(|d| d.get_temp::<(Option<usize>, Option<usize>, f64)>(key)).unwrap_or((cur, cur, -100.0));
+            if stored != cur {
+                prev_cur = stored;
+                changed_at = now_t;
+            }
+            ui.ctx().data_mut(|d| d.insert_temp(key, (cur, prev_cur, changed_at)));
+            let fade = if app.s.animations { ((now_t - changed_at) as f32 / 0.45).clamp(0.0, 1.0) } else { 1.0 };
+            let fade = 1.0 - (1.0 - fade).powi(3);
+            if fade < 1.0 {
+                app.wants_anim = true;
+            }
+            let level = |c: Option<usize>, i: usize| match c.map(|c| (i as i64 - c as i64).unsigned_abs()).unwrap_or(i as u64 + 1) {
+                0 => 1.0,
+                1 => 0.46,
+                2 => 0.34,
+                3 => 0.26,
+                _ => 0.2f32,
+            };
+            // Lyrics only move while music plays; line fades are driven by egui's own animations.
+            if app.player.is_playing() {
                 app.wants_anim = true;
             }
             toolbar(app, ui, &lyrics, true, big);
             let id = Id::unique(("lyrics_scroll", big));
             let user_scrolled_at = ui.ctx().data(|d| d.get_temp::<f64>(id.with("user"))).unwrap_or(-100.0);
             let now = ui.input(|i| i.time);
-            let follow = now - user_scrolled_at > 3.0;
+            // Scroll only when the sung line changes (or auto-follow resumes after the user scrolled):
+            // re-issuing the scroll every frame would keep a full-rate animation running.
+            let cur_key = cur.map(|c| c as i64).unwrap_or(-1);
+            let scrolled_for = ui.ctx().data(|d| d.get_temp::<i64>(id.with("scrolled_for")));
+            let follow = now - user_scrolled_at > 3.0 && scrolled_for != Some(cur_key);
+            if follow {
+                ui.ctx().data_mut(|d| d.insert_temp(id.with("scrolled_for"), cur_key));
+            }
             let out = egui::ScrollArea::vertical().id_salt(id).auto_shrink([false, false]).show(ui, |ui| {
                 let clip = ui.clip_rect();
                 let view_h = clip.height();
@@ -347,16 +470,7 @@ pub fn lyrics_view(app: &mut App, ui: &mut Ui, big: bool) {
                         ui.add_space(gap);
                     }
                     for (i, line) in lines.iter().enumerate() {
-                        let dist = cur.map(|c| (i as i64 - c as i64).unsigned_abs()).unwrap_or(i as u64 + 1);
-                        let target = match dist {
-                            0 => 1.0,
-                            1 => 0.46,
-                            2 => 0.34,
-                            3 => 0.26,
-                            _ => 0.2,
-                        };
-                        let a = ui.ctx().animate_value_with_time(id.with(i), target, if app.s.animations { 0.5 } else { 0.0 })
-                            * edge(ui.cursor().top() + fs * 0.6);
+                        let a = egui::lerp(level(prev_cur, i)..=level(cur, i), fade) * edge(ui.cursor().top() + fs * 0.6);
                         if line.text.trim().is_empty() {
                             // Instrumental break: dots that fill up as the break plays out.
                             let next = lines.get(i + 1).map(|l| l.ms).unwrap_or(line.ms + 6000).max(line.ms + 1);
@@ -369,22 +483,28 @@ pub fn lyrics_view(app: &mut App, ui: &mut Ui, big: bool) {
                             ui.add_space(gap);
                             continue;
                         }
-                        let bg = ui.painter().add(egui::Shape::Noop);
-                        let r = ui.add(
-                            egui::Label::new(
-                                RichText::new(&line.text)
-                                    .font(theme::black(fs))
-                                    .color(with_alpha(base, a))
-                                    .line_height(Some(fs * 1.16)),
-                            )
-                            .wrap()
-                            .selectable(true)
-                            .sense(Sense::click()),
-                        );
+                        let active = cur == Some(i);
+                        let dist = cur.map(|c| (i as i64 - c as i64).unsigned_abs()).unwrap_or(9);
+                        let font = theme::black(fs);
+                        let lh = fs * 1.16;
+                        let wrap_w = ui.available_width();
+                        // Active line: estimated word-by-word sweep. Far lines: dimmer and softened.
+                        // Distant lines recede a little more (no extra glow/blur layers: they read as outlines).
+                        let main_alpha = if !active && dist >= 2 { a * 0.8 } else { a };
+                        let job = if active {
+                            let next = lines.get(i + 1).map(|l| l.ms).unwrap_or(line.ms + 5000);
+                            sweep_job(&line.text, font.clone(), lh, base, a, sung_chars(&line.text, line.ms, next, pos), wrap_w)
+                        } else {
+                            plain_job(&line.text, font.clone(), lh, with_alpha(base, main_alpha), wrap_w)
+                        };
+                        let fx = ui.painter().add(egui::Shape::Noop);
+                        let r = ui.add(egui::Label::new(job.clone()).wrap().selectable(true).sense(Sense::click()));
+                        let mut shapes = Vec::new();
                         if r.hovered() {
                             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-                            ui.painter().set(bg, egui::epaint::RectShape::filled(r.rect.expand2(Vec2::new(12.0, 6.0)), 10, with_alpha(base, 0.07)));
+                            shapes.push(egui::Shape::from(egui::epaint::RectShape::filled(r.rect.expand2(Vec2::new(12.0, 6.0)), 10, with_alpha(base, 0.07))));
                         }
+                        ui.painter().set(fx, egui::Shape::Vec(shapes));
                         let r = r.on_hover_text("Click to play from here · drag to select · Ctrl+C to copy");
                         if r.clicked() {
                             app.act(Action::SeekTo(line.ms));
@@ -414,7 +534,10 @@ pub fn lyrics_view(app: &mut App, ui: &mut Ui, big: bool) {
             });
             // Let the user scroll freely; auto-follow resumes after 3 s.
             if ui.rect_contains_pointer(out.inner_rect) && ui.input(|i| i.smooth_scroll_delta.y.abs() > 0.0) {
-                ui.ctx().data_mut(|d| d.insert_temp(id.with("user"), now));
+                ui.ctx().data_mut(|d| {
+                    d.insert_temp(id.with("user"), now);
+                    d.remove::<i64>(id.with("scrolled_for"));
+                });
             }
         }
         Lyrics::Plain(text) => {
@@ -435,6 +558,46 @@ pub fn lyrics_view(app: &mut App, ui: &mut Ui, big: bool) {
         Lyrics::Instrumental => lyrics_message(ui, &pal, icon::MUSIC_NOTES, "Instrumental", "Enjoy the music — this track has no lyrics.", big),
         Lyrics::NotFound => lyrics_message(ui, &pal, icon::MICROPHONE_SLASH, "No lyrics for this song", "LRCLIB doesn't have lyrics for it yet.", big),
     }
+}
+
+/// How many characters of a line have been sung. LRCLIB times whole lines, so the pace within a
+/// line is estimated: spread evenly over the time words usually take, capped by the next line.
+pub fn sung_chars(text: &str, start: u64, next: u64, pos: u64) -> f32 {
+    let n = text.chars().count() as f32;
+    let words = text.split_whitespace().count().max(1) as u64;
+    let span = (next.saturating_sub(start)).min(words * 420 + 600).max(400);
+    let t = pos.saturating_sub(start) as f32 / span as f32;
+    n * t.clamp(0.0, 1.0)
+}
+
+fn plain_job(text: &str, font: egui::FontId, line_height: f32, color: Color32, wrap: f32) -> egui::text::LayoutJob {
+    let mut job = egui::text::LayoutJob::single_section(
+        text.to_string(),
+        egui::TextFormat { font_id: font, color, line_height: Some(line_height), ..Default::default() },
+    );
+    job.wrap.max_width = wrap;
+    job
+}
+
+/// Per-character colours: sung characters bright, a soft three-character edge, the rest dim.
+fn sweep_job(text: &str, font: egui::FontId, line_height: f32, base: Color32, alpha: f32, sung: f32, wrap: f32) -> egui::text::LayoutJob {
+    sweep_job_dim(text, font, line_height, base, alpha, sung, wrap, 0.42)
+}
+
+/// `dim` is the brightness of not-yet-sung characters (0 = invisible, used for the glow layer).
+#[allow(clippy::too_many_arguments)]
+fn sweep_job_dim(text: &str, font: egui::FontId, line_height: f32, base: Color32, alpha: f32, sung: f32, wrap: f32, dim: f32) -> egui::text::LayoutJob {
+    let mut job = egui::text::LayoutJob::default();
+    job.wrap.max_width = wrap;
+    let dim = with_alpha(base, dim * alpha);
+    let lit = with_alpha(base, alpha);
+    let mut buf = [0u8; 4];
+    for (ci, ch) in text.chars().enumerate() {
+        let f = ((sung - ci as f32) / 3.0 + 0.5).clamp(0.0, 1.0);
+        let color = theme::lerp_color(dim, lit, f * f * (3.0 - 2.0 * f));
+        job.append(ch.encode_utf8(&mut buf), 0.0, egui::TextFormat { font_id: font.clone(), color, line_height: Some(line_height), ..Default::default() });
+    }
+    job
 }
 
 /// Three dots that fill in turn as an instrumental break progresses, breathing while active.
@@ -461,7 +624,7 @@ fn skeleton_lines(ui: &mut Ui, pal: &theme::Palette, n: usize, h: f32) {
         ui.painter().rect_filled(rect, (h / 3.0) as u8, with_alpha(pal.text, a));
         ui.add_space(h * 0.6);
     }
-    ui.ctx().request_repaint();
+    ui.ctx().request_repaint_after(std::time::Duration::from_millis(40));
 }
 
 fn toolbar(app: &mut App, ui: &mut Ui, lyrics: &Lyrics, synced: bool, big: bool) {
@@ -520,6 +683,11 @@ fn lyrics_message(ui: &mut Ui, pal: &theme::Palette, glyph: &str, title: &str, b
 pub fn device_list(app: &mut App, ui: &mut Ui) {
     let pal = app.pal;
     ui.set_min_width(300.0);
+    if app.free_mode() {
+        ui.label(RichText::new("This computer").font(theme::bold(16.0)).color(pal.text));
+        ui.add(egui::Label::new(RichText::new("In Free mode Rustify plays the music itself, through this computer's default audio output.").color(pal.text_dim)).wrap());
+        return;
+    }
     ui.horizontal(|ui| {
         ui.label(RichText::new("Connect to a device").font(theme::bold(16.0)).color(pal.text));
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -583,7 +751,7 @@ pub fn device_list(app: &mut App, ui: &mut Ui) {
 // Full-screen player: cover and controls beside the lyrics, over the cover's own colours.
 
 /// Soft, slowly drifting glows in the cover's main colours, darkened enough for white text.
-fn backdrop(app: &mut App, ui: &Ui, rect: Rect) {
+pub fn backdrop(app: &mut App, ui: &Ui, rect: Rect) {
     let pal = app.pal;
     let ctx = ui.ctx().clone();
     let target: Vec<Color32> = app
@@ -602,29 +770,34 @@ fn backdrop(app: &mut App, ui: &Ui, rect: Rect) {
     for i in 0..n {
         let want = target[i % target.len()];
         let now = app.backdrop[i];
-        app.backdrop[i] = theme::lerp_color(now, want, k);
-        if now != want {
+        app.backdrop[i] = theme::ease_color(now, want, k);
+        if app.backdrop[i] != want {
             app.wants_anim = true;
         }
     }
-    let p = ui.painter();
+    // Glows are larger than the view: clip so they never bleed onto the title bar.
+    let p = ui.painter().with_clip_rect(rect);
+    let p = &p;
     let base = theme::lerp_color(app.backdrop[0], Color32::BLACK, 0.55);
     p.rect_filled(rect, 0, base);
-    let t = if app.s.animations { ui.input(|i| i.time) as f32 } else { 0.0 };
+    // Drift only while music plays, so a paused screen costs nothing.
+    if app.s.animations && app.player.is_playing() {
+        app.drift += ui.input(|i| i.stable_dt).min(0.1);
+        app.wants_anim = true;
+    }
+    let t = app.drift;
     let anchors = [(0.18, 0.22), (0.82, 0.18), (0.78, 0.82), (0.22, 0.78), (0.5, 0.5)];
-    let speeds = [0.050, 0.037, 0.043, 0.031, 0.026];
+    let speeds = [0.11, 0.083, 0.097, 0.071, 0.059];
     let size = rect.width().max(rect.height());
     for (i, ((ax, ay), sp)) in anchors.iter().zip(speeds).enumerate() {
         let ph = t * sp + i as f32 * 1.7;
-        let c = rect.min + Vec2::new(rect.width() * (ax + 0.09 * ph.cos()), rect.height() * (ay + 0.09 * (ph * 1.3).sin()));
-        let radius = size * if i == 4 { 0.5 } else { 0.62 };
+        let c = rect.min + Vec2::new(rect.width() * (ax + 0.13 * ph.cos()), rect.height() * (ay + 0.13 * (ph * 1.3).sin()));
+        let breathe = 1.0 + 0.07 * (ph * 0.8).sin();
+        let radius = size * breathe * if i == 4 { 0.5 } else { 0.62 };
         theme::radial_blob(p, c, radius, with_alpha(app.backdrop[i], 0.85));
     }
     // A gentle vignette keeps text crisp on bright covers.
     theme::gradient_rect(p, rect, Color32::from_black_alpha(40), Color32::from_black_alpha(110), Vec2::new(0.0, 1.0));
-    if app.s.animations {
-        app.wants_anim = true;
-    }
 }
 
 pub fn overlay(app: &mut App, ui: &mut Ui) {
@@ -637,7 +810,11 @@ pub fn overlay(app: &mut App, ui: &mut Ui) {
     if t < 1.0 {
         app.wants_anim = true;
     }
-    let screen = ctx.content_rect();
+    let mut screen = ctx.content_rect();
+    if !app.fullscreen {
+        // Keep Rustify's title bar (and its window buttons) visible.
+        screen.min.y += super::titlebar::HEIGHT;
+    }
     let ease = 1.0 - (1.0 - t).powi(3);
     let offset = (1.0 - ease) * screen.height() * 0.08;
     egui::Area::new(Id::unique("overlay"))
@@ -684,7 +861,7 @@ fn full_screen(app: &mut App, ui: &mut Ui, rect: Rect) {
     // Columns ease between "cover only, centred" and "cover beside lyrics".
     let split = ui.ctx().animate_bool_with_time(Id::unique("fs_split"), with_lyrics, if app.s.animations { 0.4 } else { 0.0 });
     if split > 0.0 && split < 1.0 {
-        app.wants_anim = true;
+        app.wants_fast = true;
     }
     let left_w = egui::lerp(body.width().min(640.0)..=body.width() * 0.44, split);
     let left_x = egui::lerp(body.center().x - left_w / 2.0..=body.left() + body.width() * 0.04, split);
@@ -758,39 +935,38 @@ fn player_column(app: &mut App, ui: &mut Ui, col: Rect, track: Option<&Track>) {
         }
     });
     c.add_space(18.0);
-    c.horizontal(|ui| {
-        let total = 4.0 * 52.0 + 64.0 + 52.0;
-        ui.add_space(((ui.available_width() - total) / 2.0).max(0.0));
-        ui.spacing_mut().item_spacing.x = 10.0;
-        let st = app.player.state.clone();
-        let has = true;
-        if icon_button(ui, &pal, icon::SHUFFLE, 22.0, st.as_ref().is_some_and(|s| s.shuffle_state), "Shuffle").clicked() && has {
-            app.act(Action::ToggleShuffle);
-        }
-        if icon_button(ui, &pal, egui_phosphor::fill::SKIP_BACK, 26.0, false, "Previous").clicked() {
-            app.act(Action::Prev);
-        }
-        let pending = app.player.pending(CmdKind::Play) || app.player.pending(CmdKind::Pause);
-        if play_button(ui, &pal, 62.0, app.player.is_playing(), pending).clicked() {
-            app.act(Action::TogglePlay);
-        }
-        if icon_button(ui, &pal, egui_phosphor::fill::SKIP_FORWARD, 26.0, false, "Next").clicked() {
-            app.act(Action::Next);
-        }
-        let rep = st.map(|s| s.repeat_state).unwrap_or_default();
-        if icon_button(ui, &pal, if rep == "track" { icon::REPEAT_ONCE } else { icon::REPEAT }, 22.0, rep == "track" || rep == "context", "Repeat").clicked() {
-            app.act(Action::CycleRepeat);
-        }
-        let saved = app.store.is_saved(&t.uri);
-        let busy = app.store.saved_busy.contains(&t.uri);
-        if heart(ui, &pal, saved, busy, 22.0).clicked() && saved.is_some() && !busy {
-            let save = saved != Some(true);
-            app.act(Action::SetSaved {
-                uris: vec![t.uri.clone()],
-                save,
-                label: if save { "Added to Liked Songs".into() } else { "Removed from Liked Songs".into() },
-                track: Some(Box::new(t.clone())),
-            });
-        }
-    });
+    // Controls on one centre line in a fixed row: icon buttons are size+14 wide, heart size+8.
+    let row_w = 34.0 + 38.0 + 52.0 + 38.0 + 34.0 + 28.0 + 5.0 * 12.0;
+    let row = Rect::from_center_size(Pos2::new(art_rect.center().x, c.cursor().top() + 28.0), Vec2::new(row_w, 56.0));
+    let mut r = c.new_child(UiBuilder::new().max_rect(row).layout(Layout::left_to_right(Align::Center)));
+    let ui = &mut r;
+    ui.spacing_mut().item_spacing.x = 12.0;
+    let st = app.player.state.clone();
+    if icon_button(ui, &pal, icon::SHUFFLE, 20.0, st.as_ref().is_some_and(|s| s.shuffle_state), "Shuffle").clicked() {
+        app.act(Action::ToggleShuffle);
+    }
+    if icon_button(ui, &pal, egui_phosphor::fill::SKIP_BACK, 24.0, false, "Previous").clicked() {
+        app.act(Action::Prev);
+    }
+    if play_button(ui, &pal, 52.0, app.player.shown_playing(), app.player.play_pending()).clicked() {
+        app.act(Action::TogglePlay);
+    }
+    if icon_button(ui, &pal, egui_phosphor::fill::SKIP_FORWARD, 24.0, false, "Next").clicked() {
+        app.act(Action::Next);
+    }
+    let rep = st.map(|s| s.repeat_state).unwrap_or_default();
+    if icon_button(ui, &pal, if rep == "track" { icon::REPEAT_ONCE } else { icon::REPEAT }, 20.0, rep == "track" || rep == "context", "Repeat").clicked() {
+        app.act(Action::CycleRepeat);
+    }
+    let saved = app.store.is_saved(&t.uri);
+    let busy = app.store.saved_busy.contains(&t.uri);
+    if heart(ui, &pal, saved, busy, 20.0).clicked() && saved.is_some() && !busy {
+        let save = saved != Some(true);
+        app.act(Action::SetSaved {
+            uris: vec![t.uri.clone()],
+            save,
+            label: if save { "Added to Liked Songs".into() } else { "Removed from Liked Songs".into() },
+            track: Some(Box::new(t.clone())),
+        });
+    }
 }

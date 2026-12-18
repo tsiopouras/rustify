@@ -77,6 +77,7 @@ pub fn home(app: &mut App, ui: &mut Ui) {
     let hello = if name.is_empty() { greeting().to_string() } else { format!("{}, {name}", greeting()) };
     ui.label(RichText::new(hello).font(theme::black(32.0)).color(pal.text));
     ui.add_space(14.0);
+    now_playing_hero(app, ui);
 
     // Quick-access tiles: Liked Songs + places you've been listening.
     let mut tiles: Vec<LibEntry> = Vec::new();
@@ -188,6 +189,57 @@ pub fn home(app: &mut App, ui: &mut Ui) {
     shelf(app, ui, "Your podcasts", &shows, Some(Route::Library));
 }
 
+/// Home's "Now playing" hero: the cover's colours, the live lyric line and quick controls.
+fn now_playing_hero(app: &mut App, ui: &mut Ui) {
+    let Some(t) = app.player.item().cloned() else { return };
+    let pal = app.pal;
+    let h = 176.0;
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), h), Sense::hover());
+    let colors = t.image(64).map(str::to_owned).and_then(|u| app.palette_for(ui.ctx(), &u)).unwrap_or_else(|| vec![app.tint, pal.accent2]);
+    let p = ui.painter().with_clip_rect(rect);
+    p.rect_filled(rect, 16, theme::lerp_color(colors[0], Color32::BLACK, 0.5));
+    for (i, (fx, fy)) in [(0.15, 0.3), (0.85, 0.2), (0.6, 1.0), (0.35, 0.9)].iter().enumerate() {
+        let c = colors[i % colors.len()];
+        theme::radial_blob(&p, rect.min + Vec2::new(rect.width() * fx, rect.height() * fy), rect.width() * 0.45, with_alpha(c, 0.9));
+    }
+    theme::gradient_rect(&p, rect, Color32::from_black_alpha(20), Color32::from_black_alpha(90), Vec2::new(1.0, 0.0));
+    mask_corners(ui.painter(), rect, 16.0, pal.bg);
+
+    let art = Rect::from_min_size(rect.min + Vec2::splat(18.0), Vec2::splat(h - 36.0));
+    ui.painter().rect_filled(art.translate(Vec2::new(0.0, 6.0)), 10, Color32::from_black_alpha(80));
+    paint_art(app, ui, art, t.image(300), 10, icon::MUSIC_NOTES);
+    let x = art.right() + 22.0;
+    let white = Color32::WHITE;
+    let mut c = ui.new_child(egui::UiBuilder::new().max_rect(Rect::from_min_max(Pos2::new(x, art.top()), rect.max - Vec2::new(18.0, 18.0))).layout(Layout::top_down(Align::Min)));
+    c.label(RichText::new(if app.player.is_playing() { "NOW PLAYING" } else { "PAUSED" }).font(theme::bold(11.0)).color(with_alpha(white, 0.75)));
+    c.add(egui::Label::new(RichText::new(&t.name).font(theme::black(28.0)).color(white)).truncate());
+    c.label(RichText::new(t.artist_line()).font(theme::medium(14.0)).color(with_alpha(white, 0.8)));
+    // The line being sung right now, when lyrics are loaded.
+    if let Some(Some(Ok(crate::lyrics::Lyrics::Synced(lines)))) = app.lyrics.as_ref().filter(|(id, _)| *id == t.uri).map(|(_, p)| p.ready()) {
+        let pos = (app.player.progress_ms() as i64 + app.s.lyrics_offset_ms + 150).max(0) as u64;
+        if let Some(i) = crate::lyrics::current_line(lines, pos).filter(|&i| !lines[i].text.is_empty()) {
+            c.add(egui::Label::new(RichText::new(format!("“{}”", lines[i].text)).font(theme::bold(13.5)).color(with_alpha(white, 0.9))).truncate());
+        }
+    }
+    if app.s.lyrics_enabled && !t.preview {
+        app.lyrics_wanted = true;
+    }
+    c.add_space(8.0);
+    c.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 10.0;
+        if play_button(ui, &pal, 40.0, app.player.shown_playing(), app.player.play_pending()).clicked() {
+            app.act(Action::TogglePlay);
+        }
+        if pill(ui, &pal, &format!("{}  Full screen", icon::ARROWS_OUT), false).clicked() {
+            app.act(Action::SetOverlay(Overlay::NowPlaying));
+        }
+        if pill(ui, &pal, &format!("{}  Lyrics", icon::MICROPHONE_STAGE), false).clicked() {
+            app.side = Side::Lyrics;
+        }
+    });
+    ui.add_space(14.0);
+}
+
 fn clone_entry(e: &LibEntry) -> LibEntry {
     LibEntry {
         uri: e.uri.clone(),
@@ -220,7 +272,7 @@ fn quick_tile(app: &mut App, ui: &mut Ui, e: &LibEntry, w: f32) {
     let pal = app.pal;
     let h = 60.0;
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, h), Sense::click());
-    let hover = anim(ui, resp.id.with("h"), resp.hovered());
+    let hover = anim(ui, resp.id.with("h"), ui.rect_contains_pointer(rect));
     let p = ui.painter();
     p.rect_filled(rect, 6, theme::lerp_color(with_alpha(pal.text, 0.07), with_alpha(pal.text, 0.14), hover));
     let art = Rect::from_min_size(rect.min, Vec2::splat(h));
@@ -556,7 +608,7 @@ fn top_result(app: &mut App, ui: &mut Ui, tracks: &[Track], artists: &[LibEntry]
     let q = app.search_query.to_lowercase();
     let artist_first = artists.first().filter(|a| a.title.to_lowercase() == q || tracks.is_empty());
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 200.0), Sense::click());
-    let hover = anim(ui, resp.id.with("h"), resp.hovered());
+    let hover = anim(ui, resp.id.with("h"), ui.rect_contains_pointer(rect));
     ui.painter().rect_filled(rect, 10, theme::lerp_color(pal.surface, pal.surface_hover, hover));
     let art = Rect::from_min_size(rect.min + Vec2::new(20.0, 20.0), Vec2::splat(96.0));
     let (title, sub, uri, route, play): (String, String, String, Option<Route>, PlayRequest);
@@ -621,6 +673,9 @@ pub fn library(app: &mut App, ui: &mut Ui) {
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             if pill(ui, &pal, &format!("{}  New playlist", icon::PLUS), false).clicked() {
                 app.act(Action::NewPlaylistWith(Vec::new()));
+            }
+            if pill(ui, &pal, &format!("{}  Import", icon::DOWNLOAD_SIMPLE), false).on_hover_text("Bring a playlist from another app into Spotify").clicked() {
+                app.act(Action::OpenModal(|| Modal::Import { text: String::new(), job: None }));
             }
         });
     });
