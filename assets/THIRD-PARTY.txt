@@ -1,0 +1,6 @@
+WebView2Loader.dll
+  Microsoft Edge WebView2 loader (x64), from the Microsoft WebView2 SDK as packaged by the
+  webview2-com-sys crate. Microsoft permits redistributing it with applications. Rustify embeds
+  it in Windows builds made with MinGW and unpacks it only when in-app Spotify playback starts.
+
+Inter typeface: see FONTS-NOTICE.txt.

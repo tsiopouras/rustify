@@ -50,7 +50,7 @@ impl WebEvent {
 /// What to tell the user for an SDK error, and whether reconnecting Spotify would fix it.
 pub fn describe_error(kind: &str, message: &str) -> (String, bool) {
     match kind {
-        "authentication_error" => ("Spotify needs one more permission for in-app playback. Log out and connect again to grant it.".into(), true),
+        "authentication_error" => ("Spotify needs one more permission for in-app playback. Reconnect Spotify once to grant it.".into(), true),
         "account_error" => ("Spotify says this account can't play inside apps. In-app playback needs Spotify Premium.".into(), false),
         "initialization_error" => (format!("This PC's Edge engine couldn't start Spotify's player ({message})."), false),
         "load" => ("Couldn't download Spotify's player. Check your connection.".into(), false),
@@ -76,11 +76,12 @@ window.onSpotifyWebPlaybackSDKReady = () => {
   window.rustifyPlayer = player;
   player.addListener('ready', ({ device_id }) => send({ t: 'ready', id: device_id }));
   player.addListener('not_ready', () => send({ t: 'not_ready' }));
+  let failed = false;
   for (const kind of ['initialization_error', 'authentication_error', 'account_error', 'playback_error']) {
-    player.addListener(kind, ({ message }) => send({ t: 'error', kind, message }));
+    player.addListener(kind, ({ message }) => { if (kind !== 'playback_error') failed = true; send({ t: 'error', kind, message }); });
   }
   player.addListener('autoplay_failed', () => send({ t: 'error', kind: 'autoplay_failed', message: 'Autoplay was blocked' }));
-  player.connect().then((ok) => { if (!ok) send({ t: 'error', kind: 'initialization_error', message: 'connect() failed' }); });
+  player.connect().then((ok) => { if (!ok && !failed) send({ t: 'error', kind: 'initialization_error', message: 'connect() failed' }); });
 };
 </script>
 <script src="https://sdk.scdn.co/spotify-player.js" onerror="send({ t: 'error', kind: 'load', message: 'script failed to load' })"></script>

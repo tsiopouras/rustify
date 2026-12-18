@@ -244,6 +244,8 @@ pub enum Action {
     MiniLayout,
     /// Mini player: keep above other windows, or not.
     MiniPin,
+    /// Run Spotify sign-in again (e.g. to grant a new permission), staying signed in meanwhile.
+    Reconnect,
     Fullscreen,
     SignOut,
 }
@@ -480,6 +482,8 @@ impl App {
         self.store.albums = Some(Pager::start_delayed(&sp, ctx, "/me/albums?limit=50".into(), None, ms(900)));
         self.store.artists = Some(Pager::start_delayed(&sp, ctx, "/me/following?type=artist&limit=50".into(), Some("artists"), ms(1300)));
         self.store.shows = Some(Pager::start_delayed(&sp, ctx, "/me/shows?limit=50".into(), None, ms(1700)));
+        // A new session (e.g. after reconnecting) restarts the in-app player with the new token.
+        self.stop_webplayer();
         self.sp = Some(sp);
     }
 
@@ -545,6 +549,11 @@ impl App {
             }
             return;
         }
+        if self.web_state == WebState::Off && self.sp.as_ref().and_then(|sp| sp.has_scope("streaming")) == Some(false) {
+            // Signed in before in-app playback existed: Spotify needs to grant one more permission.
+            self.web_state = WebState::Failed("Reconnect Spotify once to allow playing inside Rustify.".into(), true);
+            return;
+        }
         if self.web_state == WebState::Off {
             self.web_state = WebState::Starting;
             self.web_started = Instant::now();
@@ -557,7 +566,7 @@ impl App {
             #[cfg(not(windows))]
             {
                 let _ = frame;
-                self.web_failed("In-app playback is available on Windows.".into(), false);
+                self.web_state = WebState::Failed("In-app playback is available on Windows.".into(), false);
             }
         }
         #[cfg(windows)]
@@ -565,6 +574,10 @@ impl App {
         #[cfg(not(windows))]
         let events: Vec<WebEvent> = Vec::new();
         for ev in events {
+            // After a failure the engine is gone; later messages from it are moot.
+            if matches!(self.web_state, WebState::Failed(..)) {
+                break;
+            }
             match ev {
                 WebEvent::NeedToken => {
                     if let Some(sp) = self.sp.clone() {
@@ -892,6 +905,15 @@ impl App {
                 self.mini_at = Instant::now();
                 self.apply_mini_size(ctx);
             }
+            Action::Reconnect => {
+                self.client_id_input = self.s.client_id.clone();
+                self.begin_sign_in(ctx);
+                if let Some(e) = self.auth_error.take() {
+                    self.toast(e, ToastKind::Error);
+                } else {
+                    self.toast("Approve Rustify in your browser to finish reconnecting.", ToastKind::Info);
+                }
+            }
             Action::MiniPin => {
                 self.s.mini_pinned = !self.s.mini_pinned;
                 self.dirty = true;
@@ -993,7 +1015,13 @@ impl App {
                         self.start_session(ctx, token);
                         self.toast("Connected to Spotify", ToastKind::Success);
                     }
-                    Err(e) => self.auth_error = Some(e.clone()),
+                    Err(e) => {
+                        let e = e.clone();
+                        if self.sp.is_some() {
+                            self.toast(e.clone(), ToastKind::Error);
+                        }
+                        self.auth_error = Some(e);
+                    }
                 }
                 self.sign_in = None;
             }

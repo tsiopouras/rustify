@@ -46,6 +46,9 @@ pub struct Token {
     pub refresh_token: String,
     /// Unix seconds.
     pub expires_at: u64,
+    /// Permissions Spotify granted, space separated (empty for sessions saved by older versions).
+    #[serde(default)]
+    pub scope: String,
 }
 
 impl Token {
@@ -67,6 +70,8 @@ struct TokenResponse {
     #[serde(default)]
     refresh_token: Option<String>,
     expires_in: u64,
+    #[serde(default)]
+    scope: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -265,6 +270,7 @@ fn token_request(shield: &Shield, form: &[(&str, &str)], old_refresh: Option<&st
             .or_else(|| old_refresh.map(str::to_owned))
             .ok_or("Spotify didn't return a refresh token.")?,
         expires_at: now_secs() + t.expires_in,
+        scope: t.scope.unwrap_or_default(),
     };
     store_token(&token);
     Ok(token)

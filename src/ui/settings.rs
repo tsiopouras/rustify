@@ -273,7 +273,7 @@ pub fn settings(app: &mut App, ui: &mut Ui) {
             if let WebState::Failed(_, reconnect) = app.web_state.clone() {
                 row(ui, &pal, "In-app player", "Playback is using the Spotify app until this is fixed.", |ui| {
                     if reconnect && pill(ui, &pal, "Reconnect Spotify", true).clicked() {
-                        app.act(Action::SignOut);
+                        app.act(Action::Reconnect);
                     }
                     if pill(ui, &pal, "Try again", false).clicked() {
                         app.web_state = WebState::Off;

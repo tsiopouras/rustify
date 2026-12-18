@@ -36,15 +36,15 @@ One small `.exe`, with no browser engine, installer or telemetry.
 
 | | **Rustify** | **Official Spotify desktop app** |
 |---|---|---|
-| **UI technology** | Native Rust + egui, drawn with OpenGL | Chromium Embedded Framework (a full browser engine) |
+| **UI technology** | Native Rust + egui, drawn with OpenGL. Spotify's official player runs hidden in the Edge engine that comes with Windows | Chromium Embedded Framework (a full browser engine) |
 | **Download** | One ~16 MB `.exe`, no installer | Installer plus a bundled browser runtime |
 | **Memory** | About 40 MB of private memory in our test runs (see below) | Several Chromium processes |
 | **Idle CPU** | Redraws about once a second when paused, and every few seconds while minimised | — |
 | **Lyrics** | Synced, word-by-word sweep, full screen over the cover's colours, select and copy | Synced lyrics (Spotify's own catalogue) |
 | **Privacy** | **Rustify Shield**: a firewall for every connection the app makes, with a live log and your own block rules | Spotify's own analytics |
-| **Audio playback** | Spotify mode: Spotify plays the audio on your chosen device (this PC by default). Free mode: Rustify streams and plays full songs itself | Plays in-app |
+| **Audio playback** | Spotify mode: plays **inside Rustify** through Spotify's official Web Playback SDK (Premium), so the Spotify app can stay closed. Free mode: Rustify streams and plays full songs itself | Plays in-app |
 
-**About those numbers.** They come from Rustify's built-in diagnostics (`RUSTIFY_FPS=1`) on our Linux test machine with software rendering. Your PC will differ, so measure it yourself in Task Manager. In **Spotify mode**, audio is played by the Spotify app on the device you choose. If that's this PC, the Spotify app runs in the background alongside Rustify, so count both. **Free mode** needs nothing else running.
+**About those numbers.** They come from Rustify's built-in diagnostics (`RUSTIFY_FPS=1`) on our Linux test machine with software rendering. Your PC will differ, so measure it yourself in Task Manager. In **Spotify mode**, Spotify's player runs in a hidden Edge engine that Rustify starts. Those processes are called `msedgewebview2.exe` and are children of Rustify, so count them too. **Free mode** needs nothing else running.
 
 ## Features
 
@@ -54,7 +54,7 @@ One small `.exe`, with no browser engine, installer or telemetry.
   - Play/pause, previous/next, seeking, shuffle, repeat.
   - Volume: drag, scroll, or type an exact number.
   - Queue, device picker (Spotify Connect), sleep timer, global media keys.
-  - Plays on **this PC by default**, starting Spotify here when it isn't running.
+  - **Plays inside Rustify** with Spotify's official Web Playback SDK (Premium). Rustify appears as the Spotify Connect device "Rustify", and the Spotify app can stay closed. If the in-app player can't start, Rustify uses the Spotify app on this PC instead.
 - **Lyrics, first class**
   - Synced lyrics with a word-by-word sweep, and lines that glide into place and fade with distance.
   - Click a line to jump to it; select and copy.
@@ -97,6 +97,8 @@ Spotify requires each independent app to use its own developer key, so Rustify a
 
 Your session is kept in Windows Credential Manager. Rustify never sees or stores your password or a client secret.
 
+Signed in with an older version? Rustify asks you to **Reconnect Spotify** once, so Spotify can grant the extra permission that in-app playback needs (Settings → Playback).
+
 > **Spotify's rules since February 2026 (Development Mode)**
 > - The **owner of the developer app must have Spotify Premium**, or every request is refused.
 > - Up to **5 Spotify accounts** can use one developer app. Add friends under **User Management** in the dashboard (name + Spotify e-mail).
@@ -108,7 +110,7 @@ Your session is kept in Windows Credential Manager. Rustify never sees or stores
 
 Rustify uses only official, documented services, so some things are outside its control:
 
-- **Where Spotify audio plays:** Spotify only allows its own apps and certified devices to play Spotify's audio. In Spotify mode, Rustify is the remote: the Spotify app on this PC (started for you, minimised) or another device does the playing. Rustify doesn't use unofficial streaming libraries, because they break Spotify's terms and can get accounts banned.
+- **How Spotify audio plays:** Spotify's audio is protected, and only Spotify's own players can unlock it. Rustify uses the official one, the Web Playback SDK. It runs in the Edge engine built into Windows 10/11 (WebView2), because the SDK needs a browser engine, and it talks to Spotify directly rather than through Shield. Rustify doesn't use unofficial streaming libraries such as librespot, because they break Spotify's terms and can get accounts banned. You can turn in-app playback off in Settings → Playback; Rustify then uses the Spotify app.
 - **Audio quality / Lossless:** that Spotify app streams at whatever quality it's set to, Lossless included where your plan offers it. The API doesn't report the stream format, so Rustify shows no Hi-Fi badge rather than a guess.
 - **Ads:** playback control requires Premium, and Premium has no ads. Rustify doesn't modify Spotify's apps.
 - **Lyrics** come from [LRCLIB](https://lrclib.net), an open community database. Spotify's own lyrics are only available to Spotify's apps. LRCLIB times whole lines, so the word-by-word sweep inside a line is an estimate.

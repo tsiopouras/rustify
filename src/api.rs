@@ -586,6 +586,12 @@ impl Spotify {
         Arc::new(Self { client_id, shield, token: Mutex::new(token), base: api_base() })
     }
 
+    /// Whether Spotify granted a permission; `None` when unknown (sessions saved by older versions).
+    pub fn has_scope(&self, scope: &str) -> Option<bool> {
+        let tok = self.token.lock();
+        (!tok.scope.is_empty()).then(|| tok.scope.split_whitespace().any(|s| s == scope))
+    }
+
     pub fn access_token(&self, force_refresh: bool) -> ApiResult<String> {
         let mut tok = self.token.lock();
         if force_refresh || tok.expires_soon() {

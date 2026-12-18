@@ -18,6 +18,8 @@ mod startup;
 mod theme;
 mod ui;
 mod webplayer;
+#[cfg(all(windows, target_env = "gnu"))]
+mod webview2_loader;
 
 use eframe::egui;
 
