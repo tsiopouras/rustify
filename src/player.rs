@@ -497,8 +497,30 @@ impl Player {
     }
 }
 
-/// The default place to play: the device chosen in the device picker, else this PC.
+/// Rustify's own in-app player (Spotify's Web Playback SDK), once Spotify has registered it.
+static IN_APP: parking_lot::Mutex<Option<String>> = parking_lot::Mutex::new(None);
+
+pub fn set_in_app_device(id: Option<String>) {
+    *IN_APP.lock() = id;
+}
+
+pub fn in_app_device() -> Option<String> {
+    IN_APP.lock().clone()
+}
+
+/// The in-app player is still connecting: wait for it instead of starting the Spotify app.
+static IN_APP_STARTING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn set_in_app_starting(on: bool) {
+    IN_APP_STARTING.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// The default place to play: Rustify's in-app player, the device chosen in the device picker,
+/// else this PC.
 pub fn is_home(d: &Device, preferred: Option<&str>) -> bool {
+    if d.id.is_some() && d.id == in_app_device() {
+        return true;
+    }
     if preferred.is_some() && d.id.as_deref() == preferred {
         return true;
     }
@@ -507,6 +529,9 @@ pub fn is_home(d: &Device, preferred: Option<&str>) -> bool {
 }
 
 fn home_device(devices: &[Device], preferred: Option<&str>) -> Option<String> {
+    if let Some(id) = in_app_device() {
+        return Some(id);
+    }
     let usable: Vec<&Device> = devices.iter().filter(|d| !d.is_restricted && d.id.is_some()).collect();
     let here = this_pc_name().to_lowercase();
     usable
@@ -556,6 +581,16 @@ pub fn launch_spotify() -> bool {
 
 /// Where to play: this PC (starting Spotify here if it isn't running), else any available device.
 pub fn ensure_device(sp: &Spotify, preferred: Option<&str>, wait_secs: u32) -> ApiResult<String> {
+    // Rustify's own player needs no Spotify app at all (give it a moment if it's still connecting).
+    for _ in 0..40 {
+        if let Some(id) = in_app_device() {
+            return Ok(id);
+        }
+        if !IN_APP_STARTING.load(std::sync::atomic::Ordering::Relaxed) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    }
     if let Some(d) = home_device(&sp.devices()?, preferred) {
         return Ok(d);
     }

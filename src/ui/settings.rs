@@ -254,6 +254,33 @@ pub fn settings(app: &mut App, ui: &mut Ui) {
 
     // Playback
     section(ui, &pal, icon::PLAY_CIRCLE, "Playback", |ui| {
+        if !app.free_mode() {
+            use crate::webplayer::WebState;
+            let status = match &app.web_state {
+                WebState::Off => "Off: the Spotify app plays the music.".to_string(),
+                WebState::Starting => "Starting Spotify's player…".to_string(),
+                WebState::Ready => "On: Rustify is the Spotify Connect device “Rustify”, so the Spotify app can stay closed.".to_string(),
+                WebState::Failed(m, _) => m.clone(),
+            };
+            let desc = format!(
+                "Plays Spotify inside Rustify with Spotify's official Web Playback SDK (needs Premium), using the Edge engine built into Windows. That engine talks to Spotify directly, not through Shield.\n{status}"
+            );
+            let mut on = app.s.in_app_playback;
+            if switch_row(ui, &pal, "Play Spotify inside Rustify", &desc, &mut on) {
+                app.s.in_app_playback = on;
+                app.dirty = true;
+            }
+            if let WebState::Failed(_, reconnect) = app.web_state.clone() {
+                row(ui, &pal, "In-app player", "Playback is using the Spotify app until this is fixed.", |ui| {
+                    if reconnect && pill(ui, &pal, "Reconnect Spotify", true).clicked() {
+                        app.act(Action::SignOut);
+                    }
+                    if pill(ui, &pal, "Try again", false).clicked() {
+                        app.web_state = WebState::Off;
+                    }
+                });
+            }
+        }
         let mut v = app.s.media_keys;
         let desc = match &app.hotkey_error {
             Some(e) if app.s.media_keys => format!("Play/pause, next and previous keys work even when Rustify is in the background. {e}"),

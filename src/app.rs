@@ -304,6 +304,12 @@ pub struct App {
     pub wants_ambient: bool,
     /// Check artwork memory at the next frame (set on page changes).
     trim_images: bool,
+    /// In-app Spotify playback (Web Playback SDK in a hidden WebView2).
+    pub web_state: crate::webplayer::WebState,
+    web_started: Instant,
+    web_token: Option<Promise<ApiResult<String>>>,
+    #[cfg(windows)]
+    webplayer: Option<crate::webplayer::WebPlayer>,
     pub shield_input: String,
     last_lib_sync: Instant,
     hotkeys: Option<global_hotkey::GlobalHotKeyManager>,
@@ -405,6 +411,11 @@ impl App {
             wants_fast: false,
             wants_ambient: false,
             trim_images: false,
+            web_state: crate::webplayer::WebState::Off,
+            web_started: Instant::now(),
+            web_token: None,
+            #[cfg(windows)]
+            webplayer: None,
             shield_input: String::new(),
             last_lib_sync: Instant::now(),
             hotkeys: None,
@@ -498,6 +509,7 @@ impl App {
 
     pub fn sign_out(&mut self, reason: Option<String>) {
         auth::clear_token();
+        self.stop_webplayer();
         self.sp = None;
         self.store = Store::default();
         self.player = Player::default();
@@ -509,6 +521,100 @@ impl App {
         self.fwd.clear();
         self.onboarding_step = 2;
         self.auth_error = reason;
+    }
+
+    /// Close the in-app player (its engine and memory go with it).
+    pub fn stop_webplayer(&mut self) {
+        #[cfg(windows)]
+        {
+            self.webplayer = None;
+        }
+        self.web_token = None;
+        self.web_state = crate::webplayer::WebState::Off;
+        crate::player::set_in_app_device(None);
+        crate::player::set_in_app_starting(false);
+    }
+
+    /// Start, feed and watch the in-app player while it's wanted (Spotify mode, signed in, on).
+    fn tick_webplayer(&mut self, ctx: &egui::Context, frame: &eframe::Frame) {
+        use crate::webplayer::{WebEvent, WebState};
+        let want = self.s.in_app_playback && !self.free_mode() && self.sp.is_some();
+        if !want {
+            if self.web_state != WebState::Off {
+                self.stop_webplayer();
+            }
+            return;
+        }
+        if self.web_state == WebState::Off {
+            self.web_state = WebState::Starting;
+            self.web_started = Instant::now();
+            crate::player::set_in_app_starting(true);
+            #[cfg(windows)]
+            match crate::webplayer::WebPlayer::start(frame, ctx) {
+                Ok(w) => self.webplayer = Some(w),
+                Err(e) => self.web_failed(e, false),
+            }
+            #[cfg(not(windows))]
+            {
+                let _ = frame;
+                self.web_failed("In-app playback is available on Windows.".into(), false);
+            }
+        }
+        #[cfg(windows)]
+        let events = self.webplayer.as_ref().map(|w| w.events()).unwrap_or_default();
+        #[cfg(not(windows))]
+        let events: Vec<WebEvent> = Vec::new();
+        for ev in events {
+            match ev {
+                WebEvent::NeedToken => {
+                    if let Some(sp) = self.sp.clone() {
+                        self.web_token = Some(spawn(ctx, move || sp.access_token(false)));
+                    }
+                }
+                WebEvent::Ready(id) => {
+                    crate::player::set_in_app_device(Some(id));
+                    crate::player::set_in_app_starting(false);
+                    self.web_state = WebState::Ready;
+                    self.player.poll_soon(Duration::from_millis(300));
+                }
+                WebEvent::NotReady => {
+                    crate::player::set_in_app_device(None);
+                    self.web_state = WebState::Starting;
+                }
+                // A song that won't play is a song problem, not a reason to drop the player.
+                WebEvent::Error { kind, message } if kind == "playback_error" || kind == "autoplay_failed" => {
+                    self.toast(format!("Spotify's player couldn't play this: {message}"), ToastKind::Error);
+                }
+                WebEvent::Error { kind, message } => {
+                    let (msg, reconnect) = crate::webplayer::describe_error(&kind, &message);
+                    self.web_failed(msg, reconnect);
+                }
+            }
+        }
+        if let Some(r) = self.web_token.as_ref().and_then(|p| p.ready()).cloned() {
+            self.web_token = None;
+            #[cfg(windows)]
+            if let (Ok(t), Some(w)) = (&r, &self.webplayer) {
+                w.give_token(t);
+            }
+            #[cfg(not(windows))]
+            let _ = r;
+        }
+        // Spotify's player should register within seconds; don't hold playback back forever.
+        if self.web_state == WebState::Starting && self.web_started.elapsed() > Duration::from_secs(25) {
+            crate::player::set_in_app_starting(false);
+        }
+    }
+
+    fn web_failed(&mut self, msg: String, reconnect: bool) {
+        #[cfg(windows)]
+        {
+            self.webplayer = None;
+        }
+        crate::player::set_in_app_device(None);
+        crate::player::set_in_app_starting(false);
+        self.toast(format!("{msg} Using the Spotify app for now."), ToastKind::Info);
+        self.web_state = crate::webplayer::WebState::Failed(msg, reconnect);
     }
 
     pub fn free_mode(&self) -> bool {
@@ -1160,7 +1266,9 @@ impl App {
     fn tick_spotify(&mut self, ctx: &egui::Context, sp: &Arc<Spotify>) -> bool {
         let sp = sp.clone();
         // Started with Windows: carry on with the last song, on this PC.
-        if self.resume_pending && self.player.has_polled {
+        // (Wait for the in-app player first, so the song resumes there rather than in the Spotify app.)
+        let web_starting = self.web_state == crate::webplayer::WebState::Starting && self.web_started.elapsed() < Duration::from_secs(25);
+        if self.resume_pending && self.player.has_polled && !web_starting {
             self.resume_pending = false;
             if !self.player.is_playing() {
                 self.player.resume_here(&sp, ctx);
@@ -1701,6 +1809,7 @@ fn hotkey_events(ctx: &egui::Context) -> &'static parking_lot::Mutex<std::sync::
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        self.tick_webplayer(&ctx, frame);
         if std::env::var_os("RUSTIFY_FPS").is_some() {
             // Diagnostics: repaint rate and average UI time per frame (the drivers of CPU use).
             let cpu = frame.info().cpu_usage.unwrap_or(0.0);

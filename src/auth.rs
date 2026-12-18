@@ -31,6 +31,9 @@ pub const SCOPES: &[&str] = &[
     "user-read-recently-played",
     "user-read-playback-position",
     "user-top-read",
+    // In-app playback (Spotify's Web Playback SDK).
+    "streaming",
+    "user-read-email",
 ];
 
 pub fn accounts_base() -> String {

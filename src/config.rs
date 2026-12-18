@@ -277,6 +277,8 @@ pub struct Settings {
     pub mini_card: bool,
     /// Mini player stays above other windows.
     pub mini_pinned: bool,
+    /// Spotify mode: play inside Rustify (Spotify's Web Playback SDK) instead of the Spotify app.
+    pub in_app_playback: bool,
 }
 
 impl Default for Settings {
@@ -316,6 +318,7 @@ impl Default for Settings {
             last_free: None,
             mini_card: false,
             mini_pinned: true,
+            in_app_playback: true,
         }
     }
 }

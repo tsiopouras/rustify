@@ -1,0 +1,168 @@
+//! In-app Spotify playback through Spotify's official Web Playback SDK (Premium only).
+//!
+//! The SDK is JavaScript and needs a browser engine with Widevine, so it runs in a hidden
+//! WebView2: the Edge engine built into Windows 10/11. Once connected, Rustify itself is a
+//! Spotify Connect device named "Rustify" and the Spotify app doesn't need to run. Rustify
+//! keeps controlling playback through the Web API, exactly as with any other device.
+#![cfg_attr(not(windows), allow(dead_code))]
+
+/// What the in-app player is doing, shown in Settings.
+#[derive(Clone, Debug, PartialEq)]
+pub enum WebState {
+    Off,
+    Starting,
+    Ready,
+    /// Can't be used right now; playback falls back to the Spotify app. (message, needs reconnect)
+    Failed(String, bool),
+}
+
+/// Messages from the page.
+#[derive(Debug)]
+pub enum WebEvent {
+    NeedToken,
+    Ready(String),
+    NotReady,
+    Error { kind: String, message: String },
+}
+
+/// Turn the page's JSON message into an event.
+pub fn parse_event(body: &str) -> Option<WebEvent> {
+    let v: serde_json::Value = serde_json::from_str(body).ok()?;
+    let text = |k: &str| v[k].as_str().unwrap_or("").to_string();
+    Some(match v["t"].as_str()? {
+        "token" => WebEvent::NeedToken,
+        "ready" => WebEvent::Ready(text("id")).filter_ready()?,
+        "not_ready" => WebEvent::NotReady,
+        "error" => WebEvent::Error { kind: text("kind"), message: text("message") },
+        _ => return None,
+    })
+}
+
+impl WebEvent {
+    fn filter_ready(self) -> Option<Self> {
+        match &self {
+            WebEvent::Ready(id) if id.is_empty() => None,
+            _ => Some(self),
+        }
+    }
+}
+
+/// What to tell the user for an SDK error, and whether reconnecting Spotify would fix it.
+pub fn describe_error(kind: &str, message: &str) -> (String, bool) {
+    match kind {
+        "authentication_error" => ("Spotify needs one more permission for in-app playback. Log out and connect again to grant it.".into(), true),
+        "account_error" => ("Spotify says this account can't play inside apps. In-app playback needs Spotify Premium.".into(), false),
+        "initialization_error" => (format!("This PC's Edge engine couldn't start Spotify's player ({message})."), false),
+        "load" => ("Couldn't download Spotify's player. Check your connection.".into(), false),
+        "engine" => (message.to_string(), false),
+        _ => (format!("Spotify's player reported a problem: {message}"), false),
+    }
+}
+
+/// The page the hidden engine loads. The SDK calls `getOAuthToken` whenever it needs a token;
+/// Rustify answers through `window.rustifyToken`.
+pub const PAGE: &str = r#"<!doctype html>
+<html><head><meta charset="utf-8"><title>Rustify player</title></head><body>
+<script>
+const send = (m) => window.ipc.postMessage(JSON.stringify(m));
+let waiting = [];
+window.rustifyToken = (t) => { const w = waiting; waiting = []; w.forEach((cb) => cb(t)); };
+window.onSpotifyWebPlaybackSDKReady = () => {
+  const player = new Spotify.Player({
+    name: 'Rustify',
+    getOAuthToken: (cb) => { waiting.push(cb); send({ t: 'token' }); },
+    volume: 1.0,
+  });
+  window.rustifyPlayer = player;
+  player.addListener('ready', ({ device_id }) => send({ t: 'ready', id: device_id }));
+  player.addListener('not_ready', () => send({ t: 'not_ready' }));
+  for (const kind of ['initialization_error', 'authentication_error', 'account_error', 'playback_error']) {
+    player.addListener(kind, ({ message }) => send({ t: 'error', kind, message }));
+  }
+  player.addListener('autoplay_failed', () => send({ t: 'error', kind: 'autoplay_failed', message: 'Autoplay was blocked' }));
+  player.connect().then((ok) => { if (!ok) send({ t: 'error', kind: 'initialization_error', message: 'connect() failed' }); });
+};
+</script>
+<script src="https://sdk.scdn.co/spotify-player.js" onerror="send({ t: 'error', kind: 'load', message: 'script failed to load' })"></script>
+</body></html>
+"#;
+
+#[cfg(windows)]
+pub use engine::WebPlayer;
+
+#[cfg(windows)]
+mod engine {
+    use super::{parse_event, WebEvent, PAGE};
+    use std::borrow::Cow;
+    use std::sync::mpsc::{channel, Receiver};
+    use wry::raw_window_handle::HasWindowHandle;
+    use wry::{BackgroundThrottlingPolicy, WebViewBuilder, WebViewBuilderExtWindows};
+
+    pub struct WebPlayer {
+        // Field order matters: the view goes before the context it was built with.
+        view: wry::WebView,
+        _context: wry::WebContext,
+        events: Receiver<WebEvent>,
+    }
+
+    impl WebPlayer {
+        pub fn start(window: &impl HasWindowHandle, ctx: &eframe::egui::Context) -> Result<Self, String> {
+            let (tx, events) = channel();
+            let ctx = ctx.clone();
+            // The engine's cache and licences live with Rustify's other caches, not next to the .exe.
+            let mut context = wry::WebContext::new(Some(crate::config::cache_dir().join("player")));
+            let view = WebViewBuilder::new_with_web_context(&mut context)
+                .with_custom_protocol("rustify".into(), |_, _| {
+                    wry::http::Response::builder()
+                        .header(wry::http::header::CONTENT_TYPE, "text/html; charset=utf-8")
+                        .body(Cow::Borrowed(PAGE.as_bytes()))
+                        .unwrap_or_default()
+                })
+                // A secure (https) origin: Spotify's protected audio only plays in one.
+                .with_https_scheme(true)
+                .with_url("https://rustify.player/")
+                .with_visible(false)
+                .with_focused(false)
+                .with_autoplay(true)
+                .with_devtools(false)
+                .with_default_context_menus(false)
+                .with_browser_accelerator_keys(false)
+                // Hidden views are throttled by default, which would stall the player.
+                .with_background_throttling(BackgroundThrottlingPolicy::Disabled)
+                .with_bounds(wry::Rect { position: wry::dpi::LogicalPosition::new(0, 0).into(), size: wry::dpi::LogicalSize::new(1, 1).into() })
+                .with_ipc_handler(move |req| {
+                    if let Some(ev) = parse_event(req.body()) {
+                        let _ = tx.send(ev);
+                        ctx.request_repaint();
+                    }
+                })
+                .build_as_child(window)
+                .map_err(|e| format!("The Edge engine (WebView2) isn't available on this PC: {e}"))?;
+            Ok(Self { view, _context: context, events })
+        }
+
+        pub fn events(&self) -> Vec<WebEvent> {
+            self.events.try_iter().collect()
+        }
+
+        pub fn give_token(&self, token: &str) {
+            let js = format!("window.rustifyToken({})", serde_json::Value::String(token.to_string()));
+            let _ = self.view.evaluate_script(&js);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn page_messages() {
+        assert!(matches!(parse_event(r#"{"t":"token"}"#), Some(WebEvent::NeedToken)));
+        assert!(matches!(parse_event(r#"{"t":"ready","id":"abc"}"#), Some(WebEvent::Ready(id)) if id == "abc"));
+        assert!(parse_event(r#"{"t":"ready","id":""}"#).is_none());
+        assert!(matches!(parse_event(r#"{"t":"error","kind":"account_error","message":"x"}"#), Some(WebEvent::Error { kind, .. }) if kind == "account_error"));
+        assert!(parse_event("not json").is_none());
+        assert!(describe_error("authentication_error", "").1);
+    }
+}

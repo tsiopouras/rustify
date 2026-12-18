@@ -30,6 +30,8 @@ chrono = { version = "0.4", default-features = false, features = ["clock", "std"
 [target.'cfg(windows)'.dependencies]
 keyring = { version = "3", features = ["windows-native"] }
 rfd = { version = "0.18", default-features = false }
+# In-app Spotify playback: Spotify's Web Playback SDK in a hidden WebView2 (the Edge engine in Windows).
+wry = "0.58"
 
 [build-dependencies]
 winresource = "0.1"

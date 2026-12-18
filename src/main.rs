@@ -17,6 +17,7 @@ mod player;
 mod startup;
 mod theme;
 mod ui;
+mod webplayer;
 
 use eframe::egui;
 

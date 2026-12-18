@@ -586,7 +586,7 @@ impl Spotify {
         Arc::new(Self { client_id, shield, token: Mutex::new(token), base: api_base() })
     }
 
-    fn access_token(&self, force_refresh: bool) -> ApiResult<String> {
+    pub fn access_token(&self, force_refresh: bool) -> ApiResult<String> {
         let mut tok = self.token.lock();
         if force_refresh || tok.expires_soon() {
             match auth::refresh(&self.client_id, &self.shield, &tok.refresh_token) {
