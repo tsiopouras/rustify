@@ -355,7 +355,7 @@ fn sidebar_library(app: &mut App, ui: &mut Ui) {
     if app.free_mode() {
         let liked = app.free_lib.liked.len();
         let here = app.player.context_uri() == "local:liked";
-        if lib_row(app, ui, None, "Liked Songs", &format!("{liked} songs"), false, app.route == Route::Liked, here, true).clicked() {
+        if lib_row(app, ui, None, "Liked Songs", &songs(liked), false, app.route == Route::Liked, here, true).clicked() {
             app.act(Action::Nav(Route::Liked));
         }
         let lists: Vec<(String, String, usize, Option<String>)> =
@@ -363,14 +363,14 @@ fn sidebar_library(app: &mut App, ui: &mut Ui) {
         for (id, name, n, img) in lists {
             let route = Route::Playlist(format!("local:{id}"));
             let playing = app.player.context_uri() == format!("local:playlist:{id}");
-            let r = lib_row(app, ui, img.as_deref(), &name, &format!("Playlist • {n} songs"), false, app.route == route, playing, false);
+            let r = lib_row(app, ui, img.as_deref(), &name, &format!("Playlist • {}", songs(n)), false, app.route == route, playing, false);
             if r.clicked() {
                 app.act(Action::Nav(route));
             }
         }
         ui.add_space(8.0);
         if pill(ui, &pal, &format!("{}  Import a playlist", icon::DOWNLOAD_SIMPLE), false).clicked() {
-            app.act(Action::OpenModal(|| Modal::Import { text: String::new(), job: None }));
+            app.act(Action::OpenModal(Modal::import));
         }
         return;
     }
@@ -379,7 +379,7 @@ fn sidebar_library(app: &mut App, ui: &mut Ui) {
         let total = app.store.liked.as_ref().and_then(|p| p.lock().total).unwrap_or(0);
         let me_id = app.me().map(|m| m.id.clone()).unwrap_or_default();
         let liked_ctx = format!("spotify:user:{me_id}:collection");
-        let resp = lib_row(app, ui, None, "Liked Songs", &format!("{} Pinned • {} songs", icon::PUSH_PIN, total), false, app.route == Route::Liked, app.player.context_uri() == liked_ctx, true);
+        let resp = lib_row(app, ui, None, "Liked Songs", &format!("{} Pinned • {}", icon::PUSH_PIN, songs(total)), false, app.route == Route::Liked, app.player.context_uri() == liked_ctx, true);
         if resp.clicked() {
             app.act(Action::Nav(Route::Liked));
         }

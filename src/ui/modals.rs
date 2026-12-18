@@ -4,6 +4,7 @@ use super::nowplaying::device_list;
 use super::widgets::*;
 use crate::api::*;
 use crate::app::*;
+use crate::app::ImportSource;
 use crate::data::{spawn, Pager};
 use crate::player::SleepTimer;
 use crate::theme::{self, with_alpha};
@@ -20,7 +21,7 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
         .frame(Frame::new().fill(pal.elevated).corner_radius(14).inner_margin(Margin::same(24)).stroke(egui::Stroke::new(1.0, pal.border)))
         .show(ctx, |ui| {
             ui.set_width(match modal {
-                Modal::Palette { .. } => 560.0,
+                Modal::Palette { .. } | Modal::Import { .. } => 560.0,
                 Modal::Shortcuts => 520.0,
                 _ => 440.0,
             });
@@ -173,7 +174,7 @@ fn body(app: &mut App, ui: &mut Ui, modal: &mut Modal) -> bool {
                 }
                 for pl in &own {
                     let img = pick_image(&pl.images, 64).map(str::to_owned);
-                    if row(app, ui, img.as_deref(), &pl.name, &format!("{} songs", pl.total())) {
+                    if row(app, ui, img.as_deref(), &pl.name, &songs(pl.total())) {
                         app.act(Action::AddToPlaylist { playlist_id: pl.id.clone(), playlist_name: pl.name.clone(), uris: uris.clone() });
                         close = true;
                     }
@@ -341,86 +342,221 @@ fn shared_body(app: &mut App, ui: &mut Ui, modal: &mut Modal) -> Option<bool> {
             });
             Some(keep)
         }
-        Modal::Import { text, job } => {
-            let target = if app.free_mode() { "a Rustify playlist (Free mode)" } else { "a new playlist in your Spotify account" };
-            title(ui, &pal, "Import a playlist");
-            ui.add(egui::Label::new(RichText::new(format!("Paste a link or a song list. It becomes {target}.")).color(pal.text_dim)).wrap());
-            ui.add_space(8.0);
-            egui::Grid::new("import_sources").num_columns(2).spacing(Vec2::new(14.0, 4.0)).show(ui, |ui| {
-                for (svc, what) in [
-                    ("Spotify", "playlist or album link, or copied song links (Ctrl+A, Ctrl+C in Spotify)"),
-                    ("Deezer · Audius", "playlist, album or song link"),
-                    ("Apple Music", "album or song link (playlists aren't public)"),
-                    ("YouTube Music · SoundCloud", "song links, one per line"),
-                    ("Amazon Music & any app", "paste “Artist - Title” lines, or a CSV export"),
-                ] {
-                    ui.label(RichText::new(svc).font(crate::theme::semibold(12.5)).color(pal.text));
-                    ui.label(RichText::new(what).small().color(pal.text_dim));
-                    ui.end_row();
-                }
-            });
-            ui.add_space(8.0);
-            let busy = job.is_some();
-            ui.add_enabled_ui(!busy, |ui| {
-                egui::ScrollArea::vertical().max_height(160.0).show(ui, |ui| {
-                    ui.add(egui::TextEdit::multiline(text).hint_text("https://open.spotify.com/playlist/…\nRadiohead - No Surprises\n…").desired_rows(5).desired_width(f32::INFINITY));
-                });
-            });
-            if let Some(j) = job {
-                let (done, total) = (j.progress.done.load(std::sync::atomic::Ordering::Relaxed), j.progress.total.load(std::sync::atomic::Ordering::Relaxed));
-                ui.add_space(8.0);
-                ui.horizontal(|ui| {
-                    ui.spinner();
-                    ui.label(RichText::new(if total > 0 { format!("Matching songs… {done} / {total}") } else { "Reading…".into() }).color(pal.text_dim));
-                });
-                ui.ctx().request_repaint_after(std::time::Duration::from_millis(200));
-                if let Some(r) = j.promise.ready() {
-                    let msg = match r {
-                        Ok(crate::app::ImportOutcome::Local(imp)) => {
-                            let pl = crate::free::LocalPlaylist {
-                                id: crate::free::FreeLibrary::new_id(),
-                                name: imp.name.clone(),
-                                description: if imp.missing.is_empty() { String::new() } else { format!("{} songs weren't found", imp.missing.len()) },
-                                tracks: imp.tracks.clone(),
-                                source: imp.source.clone(),
-                            };
-                            let id = pl.id.clone();
-                            app.register_free(&imp.tracks);
-                            app.free_lib.playlists.insert(0, pl);
-                            app.save_free_lib();
-                            app.act(Action::Nav(Route::Playlist(format!("local:{id}"))));
-                            Ok(format!("Imported {} songs{}", imp.tracks.len(), missing_note(imp.missing.len())))
-                        }
-                        Ok(crate::app::ImportOutcome::Spotify { playlist, added, missing }) => {
-                            if let Some(sp) = app.sp.clone() {
-                                app.store.playlists = Some(crate::data::Pager::start(&sp, ui.ctx(), "/me/playlists?limit=50".into(), None));
-                            }
-                            app.act(Action::Nav(Route::Playlist(playlist.id.clone())));
-                            Ok(format!("Created “{}” with {added} songs{}", playlist.name, missing_note(missing.len())))
-                        }
-                        Err(e) => Err(e.clone()),
-                    };
-                    *job = None;
-                    match msg {
-                        Ok(m) => {
-                            app.toast(m, ToastKind::Success);
-                            return Some(false);
-                        }
-                        Err(e) => app.toast(e, ToastKind::Error),
-                    }
-                }
-            }
-            let (ok, cancel) = buttons(ui, &pal, "Import", !text.trim().is_empty(), busy);
-            if cancel {
-                return Some(false);
-            }
-            if ok && !busy {
-                *job = Some(app.start_import(ui.ctx(), text.clone()));
-            }
-            Some(true)
-        }
+        Modal::Import { text, job, source, name } => Some(import_dialog(app, ui, text, job, source, name)),
         _ => None,
     }
+}
+
+const EXPORTIFY: &str = "https://watsonbox.github.io/exportify/";
+
+/// Step 1: pick the app. Step 2: that app's instructions, a link/paste box and CSV drop.
+fn import_dialog(app: &mut App, ui: &mut Ui, text: &mut String, job: &mut Option<crate::app::ImportJob>, source: &mut Option<ImportSource>, name: &mut Option<String>) -> bool {
+    let pal = app.pal;
+    let target = if app.free_mode() { "a playlist on this computer (Free mode)" } else { "a new playlist in your Spotify account" };
+    let Some(src) = *source else {
+        title(ui, &pal, "Import a playlist");
+        ui.label(RichText::new(format!("Where is it now? It'll become {target}.")).color(pal.text_dim));
+        ui.add_space(14.0);
+        let cols = 4;
+        let gap = 10.0;
+        let w = ((ui.available_width() - gap * (cols as f32 - 1.0)) / cols as f32).floor();
+        for row in ImportSource::ALL.chunks(cols) {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = gap;
+                for s in row {
+                    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 104.0), Sense::click());
+                    let hover = anim(ui, resp.id.with("h"), resp.hovered());
+                    let p = ui.painter();
+                    p.rect_filled(rect, 12, theme::lerp_color(pal.surface, pal.surface_hover, hover));
+                    p.rect_stroke(rect, 12, egui::Stroke::new(1.0, theme::lerp_color(pal.border, s.color(), hover * 0.8)), egui::StrokeKind::Inside);
+                    let c = rect.center_top() + Vec2::new(0.0, 36.0 - 3.0 * hover);
+                    p.circle_filled(c, 22.0, with_alpha(s.color(), 0.16 + 0.1 * hover));
+                    p.text(c, egui::Align2::CENTER_CENTER, s.glyph(), theme::regular(24.0), s.color());
+                    p.text(rect.center_bottom() - Vec2::new(0.0, 20.0), egui::Align2::CENTER_CENTER, s.name(), theme::semibold(12.5), pal.text);
+                    if resp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
+                        *source = Some(*s);
+                    }
+                }
+            });
+            ui.add_space(gap);
+        }
+        ui.add_space(6.0);
+        let mut cancel = false;
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| cancel = pill(ui, &pal, "Cancel", false).clicked());
+        return !cancel;
+    };
+
+    // Header: back + the chosen app.
+    let busy = job.is_some();
+    ui.horizontal(|ui| {
+        if !busy && ghost_icon(ui, &pal, icon::CARET_LEFT, 18.0, None, "Choose another app").clicked() {
+            *source = None;
+        }
+        ui.label(RichText::new(src.glyph()).size(24.0).color(src.color()));
+        ui.label(RichText::new(format!("Import from {}", src.name())).font(theme::bold(20.0)).color(pal.text));
+    });
+    ui.add_space(8.0);
+    let spotify_ok = app.sp.is_some() && app.me().is_some();
+    let step = |ui: &mut Ui, n: &str, t: &str| {
+        ui.horizontal_top(|ui| {
+            ui.label(RichText::new(n).font(theme::bold(13.0)).color(src.color()));
+            ui.add(egui::Label::new(RichText::new(t).color(pal.text_dim)).wrap());
+        });
+    };
+    let mut link: Option<(&str, &str)> = None;
+    match src {
+        ImportSource::Spotify if spotify_ok => {
+            step(ui, "•", "Paste a Spotify playlist or album link — or copied songs (select them in Spotify, Ctrl+A, Ctrl+C).");
+            step(ui, "•", "Or drop a CSV file exported with Exportify.");
+            link = Some(("Open Exportify", EXPORTIFY));
+        }
+        ImportSource::Spotify => {
+            step(ui, "1", "Rustify can't read Spotify playlists without Premium. Instead, export the playlist to a CSV file with a free website: Exportify (sign in with Spotify, then click Export next to the playlist) or TuneMyMusic.");
+            step(ui, "2", "Drop the downloaded CSV file onto this window. Rustify finds every song and builds the playlist.");
+            link = Some(("Open Exportify", EXPORTIFY));
+        }
+        ImportSource::AppleMusic => {
+            step(ui, "•", "Paste an Apple Music album or song link.");
+            step(ui, "•", "Playlists aren't public: export one to a CSV file with TuneMyMusic (free) and drop it here.");
+            link = Some(("Open TuneMyMusic", "https://www.tunemymusic.com"));
+        }
+        ImportSource::YouTubeMusic | ImportSource::SoundCloud => {
+            step(ui, "•", "Paste song links, one per line.");
+            step(ui, "•", "For a whole playlist, export it to a CSV file with TuneMyMusic (free) and drop it here.");
+            link = Some(("Open TuneMyMusic", "https://www.tunemymusic.com"));
+        }
+        ImportSource::Deezer => step(ui, "•", "Paste a Deezer playlist, album or song link."),
+        ImportSource::Audius => step(ui, "•", "Paste an Audius playlist or song link."),
+        ImportSource::AmazonMusic => {
+            step(ui, "1", "Amazon doesn't let apps read playlists. Export yours to a CSV file with TuneMyMusic (free).");
+            step(ui, "2", "Drop the file here — or paste the songs as “Artist - Title” lines.");
+            link = Some(("Open TuneMyMusic", "https://www.tunemymusic.com"));
+        }
+        ImportSource::List => step(ui, "•", "Paste songs, one per line as “Artist - Title”, or drop a CSV file."),
+    }
+    if let Some((label, url)) = link {
+        ui.add_space(4.0);
+        if link_label(ui, &pal, &format!("{}  {label}", icon::ARROW_SQUARE_OUT), theme::semibold(12.5), src.color()).clicked() {
+            app.act(Action::OpenExternal(url.into()));
+        }
+    }
+    ui.add_space(10.0);
+
+    // A dropped (or chosen) CSV / text file becomes the input; its name names the playlist.
+    let dropped = ui.ctx().input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).next());
+    #[cfg_attr(not(windows), allow(unused_mut))]
+    let mut chosen = dropped;
+    let hovering = ui.ctx().input(|i| !i.raw.hovered_files.is_empty());
+    ui.add_enabled_ui(!busy, |ui| {
+        let hint = match src {
+            ImportSource::Spotify | ImportSource::Deezer | ImportSource::Audius | ImportSource::AppleMusic => "Paste a link",
+            _ => "Paste here",
+        };
+        egui::ScrollArea::vertical().max_height(110.0).show(ui, |ui| {
+            ui.add(egui::TextEdit::multiline(text).hint_text(hint).desired_rows(3).desired_width(f32::INFINITY));
+        });
+    });
+    ui.add_space(8.0);
+    // Drop zone (the whole window accepts the drop; this shows where it goes).
+    let (zone, zresp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 58.0), if cfg!(windows) && !busy { Sense::click() } else { Sense::hover() });
+    let lit = anim(ui, zresp.id.with("lit"), hovering || (cfg!(windows) && zresp.hovered()));
+    {
+        let p = ui.painter();
+        p.rect_filled(zone, 10, with_alpha(src.color(), 0.04 + 0.08 * lit));
+        // Dashed outline.
+        let stroke = egui::Stroke::new(1.2, theme::lerp_color(pal.border, src.color(), lit));
+        let r = zone.shrink(0.5);
+        for (a, b) in [(r.left_top(), r.right_top()), (r.right_top(), r.right_bottom()), (r.right_bottom(), r.left_bottom()), (r.left_bottom(), r.left_top())] {
+            p.extend(egui::Shape::dashed_line(&[a, b], stroke, 6.0, 5.0));
+        }
+        let (glyph, line) = match name.as_ref() {
+            Some(n) => (icon::FILE_CSV, format!("{n}  ·  ready to import")),
+            None if hovering => (icon::FILE_ARROW_DOWN, "Release to load the file".to_string()),
+            None if cfg!(windows) => (icon::FILE_ARROW_UP, "Drop a CSV file here, or click to choose one".to_string()),
+            None => (icon::FILE_ARROW_UP, "Drop a CSV file anywhere on this window".to_string()),
+        };
+        let g = p.layout_no_wrap(format!("{glyph}  "), theme::regular(18.0), src.color());
+        let t = p.layout_no_wrap(line, theme::medium(13.0), if name.is_some() { pal.text } else { pal.text_dim });
+        let x = zone.center().x - (g.size().x + t.size().x) / 2.0;
+        p.galley(egui::pos2(x, zone.center().y - g.size().y / 2.0), g.clone(), pal.text);
+        p.galley(egui::pos2(x + g.size().x, zone.center().y - t.size().y / 2.0), t, pal.text);
+    }
+    if hovering {
+        ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
+    }
+    #[cfg(windows)]
+    if zresp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
+        chosen = rfd::FileDialog::new().add_filter("CSV or text", &["csv", "txt"]).pick_file();
+    }
+    #[cfg(not(windows))]
+    let _ = zresp;
+    if let Some(path) = chosen.filter(|_| !busy) {
+        match std::fs::read(&path) {
+            Ok(bytes) if bytes.len() <= 8 * 1024 * 1024 => {
+                *text = String::from_utf8_lossy(&bytes).trim_start_matches('\u{feff}').to_string();
+                let stem = path.file_stem().map(|s| s.to_string_lossy().replace(['_', '-'], " ")).unwrap_or_default();
+                *name = (!stem.trim().is_empty()).then(|| stem.trim().to_string());
+            }
+            Ok(_) => app.toast("That file is too large to be a playlist export.", ToastKind::Error),
+            Err(e) => app.toast(format!("Couldn't read the file: {e}"), ToastKind::Error),
+        }
+    }
+
+    if let Some(j) = job {
+        let (done, total) = (j.progress.done.load(std::sync::atomic::Ordering::Relaxed), j.progress.total.load(std::sync::atomic::Ordering::Relaxed));
+        ui.add_space(8.0);
+        ui.horizontal(|ui| {
+            ui.spinner();
+            ui.label(RichText::new(if total > 0 { format!("Matching songs… {done} / {total}") } else { "Reading…".into() }).color(pal.text_dim));
+        });
+        ui.ctx().request_repaint_after(std::time::Duration::from_millis(200));
+        if let Some(r) = j.promise.ready() {
+            let msg = match r {
+                Ok(crate::app::ImportOutcome::Local(imp)) => {
+                    let pl = crate::free::LocalPlaylist {
+                        id: crate::free::FreeLibrary::new_id(),
+                        name: imp.name.clone(),
+                        description: if imp.missing.is_empty() { String::new() } else { if imp.missing.len() == 1 { "1 song wasn't found".into() } else { format!("{} songs weren't found", imp.missing.len()) } },
+                        tracks: imp.tracks.clone(),
+                        source: imp.source.clone(),
+                    };
+                    let id = pl.id.clone();
+                    app.register_free(&imp.tracks);
+                    app.free_lib.playlists.insert(0, pl);
+                    app.save_free_lib();
+                    app.act(Action::Nav(Route::Playlist(format!("local:{id}"))));
+                    Ok(format!("Imported {}{}", songs(imp.tracks.len()), missing_note(imp.missing.len())))
+                }
+                Ok(crate::app::ImportOutcome::Spotify { playlist, added, missing }) => {
+                    if let Some(sp) = app.sp.clone() {
+                        app.store.playlists = Some(crate::data::Pager::start(&sp, ui.ctx(), "/me/playlists?limit=50".into(), None));
+                    }
+                    app.act(Action::Nav(Route::Playlist(playlist.id.clone())));
+                    Ok(format!("Created “{}” with {}{}", playlist.name, songs(*added), missing_note(missing.len())))
+                }
+                Err(e) => Err(e.clone()),
+            };
+            *job = None;
+            match msg {
+                Ok(m) => {
+                    app.toast(m, ToastKind::Success);
+                    return false;
+                }
+                Err(e) => app.toast(e, ToastKind::Error),
+            }
+        }
+    }
+    if busy {
+        return true; // the progress row above stands in for the buttons
+    }
+    let (ok, cancel) = buttons(ui, &pal, "Import", !text.trim().is_empty(), false);
+    if cancel {
+        return false;
+    }
+    if ok {
+        *job = Some(app.start_import(ui.ctx(), text.clone(), name.clone()));
+    }
+    true
 }
 
 fn missing_note(n: usize) -> String {
@@ -495,7 +631,7 @@ fn free_body(app: &mut App, ui: &mut Ui, modal: &mut Modal) -> Option<bool> {
                     close = true;
                 }
                 for (id, n, count, img) in lists {
-                    if row(app, ui, img.as_deref(), &n, &format!("{count} songs")) {
+                    if row(app, ui, img.as_deref(), &n, &songs(count)) {
                         app.act(Action::AddToPlaylist { playlist_id: id, playlist_name: n, uris: uris.clone() });
                         close = true;
                     }
@@ -599,7 +735,7 @@ fn palette(app: &mut App, ui: &mut Ui, query: &mut String, selected: &mut usize)
         Entry { glyph: icon::DEVICES, label: "Choose device".into(), hint: "Action", action: Action::OpenModal(|| Modal::Devices) },
         Entry { glyph: icon::MOON_STARS, label: "Sleep timer".into(), hint: "Action", action: Action::OpenModal(|| Modal::SleepTimer) },
         Entry { glyph: icon::PLUS, label: "Create playlist".into(), hint: "Action", action: Action::NewPlaylistWith(Vec::new()) },
-        Entry { glyph: icon::DOWNLOAD_SIMPLE, label: "Import a playlist".into(), hint: "Action", action: Action::OpenModal(|| Modal::Import { text: String::new(), job: None }) },
+        Entry { glyph: icon::DOWNLOAD_SIMPLE, label: "Import a playlist".into(), hint: "Action", action: Action::OpenModal(Modal::import) },
         Entry { glyph: icon::KEYBOARD, label: "Keyboard shortcuts".into(), hint: "?", action: Action::OpenModal(|| Modal::Shortcuts) },
         Entry { glyph: icon::SIGN_OUT, label: "Log out".into(), hint: "Action", action: Action::SignOut },
     ];

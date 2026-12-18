@@ -306,24 +306,12 @@ pub struct Progress {
 
 /// "Artist - Title", "Title by Artist", or an Exportify-style CSV.
 pub fn parse_song_list(text: &str) -> Vec<Wanted> {
-    let mut lines = text.lines().map(str::trim).filter(|l| !l.is_empty()).peekable();
-    let Some(first) = lines.peek().copied() else { return Vec::new() };
-    if first.contains("Track Name") && first.contains(',') {
-        let header = split_csv(first);
-        let col = |names: &[&str]| header.iter().position(|h| names.iter().any(|n| h.eq_ignore_ascii_case(n)));
-        let (ti, ai, ii) = (col(&["Track Name"]), col(&["Artist Name(s)", "Artist Name", "Artist"]), col(&["ISRC"]));
-        lines.next();
-        return lines
-            .filter_map(|l| {
-                let f = split_csv(l);
-                let title = f.get(ti?)?.trim().to_string();
-                let artist = ai.and_then(|i| f.get(i)).map(|a| a.split(',').next().unwrap_or("").trim().to_string()).unwrap_or_default();
-                let isrc = ii.and_then(|i| f.get(i)).map(|s| s.trim().to_string());
-                (!title.is_empty()).then_some(Wanted { title, artist, isrc })
-            })
-            .collect();
+    if let Some(rows) = parse_csv(text) {
+        return rows;
     }
-    lines
+    text.lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
         .filter(|l| !l.starts_with("http") && !l.starts_with("spotify:"))
         .map(|l| {
             let l = l.trim_start_matches(|c: char| c.is_ascii_digit() || c == '.' || c == ')').trim();
@@ -338,6 +326,31 @@ pub fn parse_song_list(text: &str) -> Vec<Wanted> {
             Wanted { title: l.to_string(), artist: String::new(), isrc: None }
         })
         .collect()
+}
+
+/// A CSV export with a header row (Exportify "Track Name"/"Artist Name(s)", TuneMyMusic
+/// "Track name"/"Artist name", Soundiiz "title"/"artist"); `None` when the text isn't one.
+fn parse_csv(text: &str) -> Option<Vec<Wanted>> {
+    let mut lines = text.lines().map(str::trim).filter(|l| !l.is_empty());
+    let first = lines.next()?;
+    let header = split_csv(first);
+    let col = |names: &[&str]| header.iter().position(|h| names.iter().any(|n| h.trim().eq_ignore_ascii_case(n)));
+    let ti = col(&["Track Name", "Track", "Title", "Song", "Song Name", "Name"]);
+    if !first.contains(',') || ti.is_none() {
+        return None;
+    }
+    let (ai, ii) = (col(&["Artist Name(s)", "Artist Name", "Artist", "Artists"]), col(&["ISRC"]));
+    Some(
+        lines
+            .filter_map(|l| {
+                let f = split_csv(l);
+                let title = f.get(ti?)?.trim().to_string();
+                let artist = ai.and_then(|i| f.get(i)).map(|a| a.split(',').next().unwrap_or("").trim().to_string()).unwrap_or_default();
+                let isrc = ii.and_then(|i| f.get(i)).map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+                (!title.is_empty()).then_some(Wanted { title, artist, isrc })
+            })
+            .collect(),
+    )
 }
 
 fn split_csv(line: &str) -> Vec<String> {
@@ -398,8 +411,8 @@ fn spotify_wanted(sp: &Spotify, kind: &str, id: &str) -> Result<(String, Vec<Wan
     }
 }
 
-pub const SPOTIFY_LINK_HELP: &str = "Spotify only lets apps read a playlist through its API, which needs a working Spotify connection. \
-Instead, open the playlist in the Spotify app, click a song, press Ctrl+A then Ctrl+C, and paste here — Rustify reads the copied song links.";
+pub const SPOTIFY_LINK_HELP: &str = "Spotify only lets apps read playlist links when the Spotify app owner has Premium. \
+Instead, choose Import a playlist → Spotify: it shows how to export the playlist to a CSV file (with Exportify or TuneMyMusic) and drop it in — Rustify matches every song.";
 
 pub const NO_API_HELP: &str = "doesn't offer a public way for apps to read playlists. Copy the song list, or export the playlist \
 as CSV with a free tool such as TuneMyMusic, Soundiiz or Exportify, and paste it here — Rustify matches every song.";
@@ -416,10 +429,20 @@ pub fn collect(shield: &Shield, sp: Option<&Spotify>, input: &str, progress: &Pr
     if input.is_empty() {
         return Err("Paste a playlist link or a list of songs.".into());
     }
+    // CSV exports first: Exportify rows contain Spotify track URIs, which aren't links to read.
+    if let Some(rows) = parse_csv(input) {
+        return if rows.is_empty() { Err("That CSV file has no songs in it.".into()) } else { Ok(Collected::Wanted("Imported songs".into(), rows)) };
+    }
     let single = !input.contains('\n');
     if let Some((kind, id)) = deezer_link(input) {
         // Deezer is read for song names only; songs are matched to full versions.
-        let (name, tracks) = deezer_collection(shield, &kind, &id)?;
+        let (name, tracks) = if kind == "track" {
+            let v = get_json(shield, &format!("{}/track/{id}", deezer_base()), &[])?;
+            let t = deezer_track(&v, None).ok_or("That Deezer song isn't available.")?;
+            (t.title.clone(), vec![t])
+        } else {
+            deezer_collection(shield, &kind, &id)?
+        };
         let wanted = tracks.iter().map(|t| Wanted { title: t.title.clone(), artist: t.artist.clone(), isrc: None }).collect();
         return Ok(Collected::Wanted(name, wanted));
     }
@@ -635,7 +658,7 @@ fn deezer_link(s: &str) -> Option<(String, String)> {
     }
     let path = s.split("deezer.com/").nth(1)?.split(['?', '#']).next()?;
     let segs: Vec<&str> = path.split('/').filter(|x| !x.is_empty()).collect();
-    let i = segs.iter().position(|x| *x == "playlist" || *x == "album")?;
+    let i = segs.iter().position(|x| matches!(*x, "playlist" | "album" | "track"))?;
     Some((segs[i].to_string(), segs.get(i + 1)?.to_string()))
 }
 
@@ -737,9 +760,20 @@ mod tests {
     }
 
     #[test]
+    fn csv_headers() {
+        let e = parse_song_list("\"Track URI\",\"Track Name\",\"Artist Name(s)\",\"ISRC\"\nspotify:track:1,\"Hey, You\",\"Pink Floyd,X\",GBN9Y1100088");
+        assert_eq!((e[0].title.as_str(), e[0].artist.as_str(), e[0].isrc.as_deref()), ("Hey, You", "Pink Floyd", Some("GBN9Y1100088")));
+        assert!(parse_csv("spotify:track:abc\nspotify:track:def").is_none());
+        assert_eq!(parse_csv("Track URI,Track Name,Artist Name(s),ISRC\nspotify:track:a,Hollow Fires,Aurora Vale,").unwrap()[0].isrc, None);
+        let t = parse_song_list("Track name,Artist name,Album\nYellow,Coldplay,Parachutes");
+        assert_eq!((t[0].title.as_str(), t[0].artist.as_str()), ("Yellow", "Coldplay"));
+    }
+
+    #[test]
     fn deezer_links() {
         assert_eq!(deezer_link("https://www.deezer.com/en/playlist/908622995?x=1"), Some(("playlist".into(), "908622995".into())));
         assert_eq!(deezer_link("https://www.deezer.com/album/302127"), Some(("album".into(), "302127".into())));
+        assert_eq!(deezer_link("https://www.deezer.com/track/3135556"), Some(("track".into(), "3135556".into())));
         assert_eq!(deezer_link("https://open.spotify.com/playlist/x"), None);
     }
 

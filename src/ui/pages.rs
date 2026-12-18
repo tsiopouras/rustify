@@ -675,7 +675,7 @@ pub fn library(app: &mut App, ui: &mut Ui) {
                 app.act(Action::NewPlaylistWith(Vec::new()));
             }
             if pill(ui, &pal, &format!("{}  Import", icon::DOWNLOAD_SIMPLE), false).on_hover_text("Bring a playlist from another app into Spotify").clicked() {
-                app.act(Action::OpenModal(|| Modal::Import { text: String::new(), job: None }));
+                app.act(Action::OpenModal(Modal::import));
             }
         });
     });
@@ -731,7 +731,7 @@ pub fn library(app: &mut App, ui: &mut Ui) {
                 uri: format!("spotify:user:{me_id}:collection"),
                 route: Route::Liked,
                 title: "Liked Songs".into(),
-                subtitle: format!("{total} songs"),
+                subtitle: songs(total),
                 image: None,
                 circle: false,
                 added: String::new(),

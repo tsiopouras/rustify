@@ -41,7 +41,7 @@ pub fn home(app: &mut App, ui: &mut Ui) {
     ui.add_space(12.0);
     ui.horizontal(|ui| {
         if pill(ui, &pal, &format!("{}  Import a playlist", icon::DOWNLOAD_SIMPLE), true).clicked() {
-            app.act(Action::OpenModal(|| Modal::Import { text: String::new(), job: None }));
+            app.act(Action::OpenModal(Modal::import));
         }
         if pill(ui, &pal, &format!("{}  New playlist", icon::PLUS), false).clicked() {
             app.act(Action::NewPlaylistWith(Vec::new()));
@@ -86,10 +86,10 @@ pub fn home(app: &mut App, ui: &mut Ui) {
 fn library_grid(app: &mut App, ui: &mut Ui, include_liked: bool) {
     let mut items: Vec<(String, Route, String, String, Option<String>)> = Vec::new();
     if include_liked {
-        items.push(("local:liked".into(), Route::Liked, "Liked Songs".into(), format!("{} songs", app.free_lib.liked.len()), None));
+        items.push(("local:liked".into(), Route::Liked, "Liked Songs".into(), songs(app.free_lib.liked.len()), None));
     }
     for p in &app.free_lib.playlists {
-        items.push((p.uri(), Route::Playlist(format!("local:{}", p.id)), p.name.clone(), format!("{} songs", p.tracks.len()), p.image().map(str::to_owned)));
+        items.push((p.uri(), Route::Playlist(format!("local:{}", p.id)), p.name.clone(), songs(p.tracks.len()), p.image().map(str::to_owned)));
     }
     grid(ui, items.len(), 168.0, |ui, i, w| {
         let (uri, route, title, sub, img) = &items[i];
@@ -147,7 +147,7 @@ pub fn library(app: &mut App, ui: &mut Ui) {
                 app.act(Action::NewPlaylistWith(Vec::new()));
             }
             if pill(ui, &pal, &format!("{}  Import", icon::DOWNLOAD_SIMPLE), true).clicked() {
-                app.act(Action::OpenModal(|| Modal::Import { text: String::new(), job: None }));
+                app.act(Action::OpenModal(Modal::import));
             }
         });
     });
@@ -196,7 +196,7 @@ pub fn collection(app: &mut App, ui: &mut Ui, id: Option<&str>) {
             if !desc.is_empty() {
                 ui.label(RichText::new(&desc).color(pal.text_dim));
             }
-            ui.label(RichText::new(format!("{} songs", list.len())).color(pal.text_dim));
+            ui.label(RichText::new(songs(list.len())).color(pal.text_dim));
         });
     });
     ui.add_space(18.0);

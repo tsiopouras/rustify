@@ -89,7 +89,7 @@ pub enum MusicMode {
     /// Your Spotify account, played through Spotify Connect (needs Premium).
     #[default]
     Spotify,
-    /// Free sources played by Rustify itself: Audius (full songs) and Deezer (previews).
+    /// Free full-length songs played by Rustify itself (Audius).
     Free,
 }
 
@@ -308,20 +308,25 @@ impl Default for Settings {
     }
 }
 
+/// Resolved and created once (the UI asks for these paths while drawing).
 pub fn config_dir() -> PathBuf {
-    let dir = dirs::config_dir()
-        .unwrap_or_else(|| PathBuf::from("."))
-        .join("Rustify");
-    let _ = std::fs::create_dir_all(&dir);
-    dir
+    static DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    DIR.get_or_init(|| {
+        let dir = dirs::config_dir().unwrap_or_else(|| PathBuf::from(".")).join("Rustify");
+        let _ = std::fs::create_dir_all(&dir);
+        dir
+    })
+    .clone()
 }
 
 pub fn cache_dir() -> PathBuf {
-    let dir = dirs::cache_dir()
-        .unwrap_or_else(std::env::temp_dir)
-        .join("Rustify");
-    let _ = std::fs::create_dir_all(&dir);
-    dir
+    static DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    DIR.get_or_init(|| {
+        let dir = dirs::cache_dir().unwrap_or_else(std::env::temp_dir).join("Rustify");
+        let _ = std::fs::create_dir_all(&dir);
+        dir
+    })
+    .clone()
 }
 
 impl Settings {

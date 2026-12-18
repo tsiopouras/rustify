@@ -107,8 +107,79 @@ pub enum Modal {
     Palette { query: String, selected: usize },
     SleepTimer,
     Shortcuts,
-    Import { text: String, job: Option<ImportJob> },
+    Import { text: String, job: Option<ImportJob>, source: Option<ImportSource>, name: Option<String> },
     PremiumPrompt,
+}
+
+impl Modal {
+    /// The import dialog, starting at "choose the app".
+    pub fn import() -> Modal {
+        Modal::Import { text: String::new(), job: None, source: None, name: None }
+    }
+}
+
+/// Where a playlist is being imported from (picked in the import dialog).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ImportSource {
+    Spotify,
+    AppleMusic,
+    YouTubeMusic,
+    SoundCloud,
+    Deezer,
+    Audius,
+    AmazonMusic,
+    List,
+}
+
+impl ImportSource {
+    pub const ALL: [ImportSource; 8] = [
+        ImportSource::Spotify,
+        ImportSource::AppleMusic,
+        ImportSource::YouTubeMusic,
+        ImportSource::SoundCloud,
+        ImportSource::Deezer,
+        ImportSource::Audius,
+        ImportSource::AmazonMusic,
+        ImportSource::List,
+    ];
+    pub fn name(self) -> &'static str {
+        match self {
+            ImportSource::Spotify => "Spotify",
+            ImportSource::AppleMusic => "Apple Music",
+            ImportSource::YouTubeMusic => "YouTube Music",
+            ImportSource::SoundCloud => "SoundCloud",
+            ImportSource::Deezer => "Deezer",
+            ImportSource::Audius => "Audius",
+            ImportSource::AmazonMusic => "Amazon Music",
+            ImportSource::List => "Song list / CSV",
+        }
+    }
+    pub fn glyph(self) -> &'static str {
+        use egui_phosphor::regular as i;
+        match self {
+            ImportSource::Spotify => i::SPOTIFY_LOGO,
+            ImportSource::AppleMusic => i::APPLE_LOGO,
+            ImportSource::YouTubeMusic => i::YOUTUBE_LOGO,
+            ImportSource::SoundCloud => i::SOUNDCLOUD_LOGO,
+            ImportSource::Deezer => i::WAVEFORM,
+            ImportSource::Audius => i::MUSIC_NOTES,
+            ImportSource::AmazonMusic => i::AMAZON_LOGO,
+            ImportSource::List => i::FILE_CSV,
+        }
+    }
+    /// Each service's brand colour (shown only to say which service a tile is).
+    pub fn color(self) -> Color32 {
+        match self {
+            ImportSource::Spotify => Color32::from_rgb(30, 215, 96),
+            ImportSource::AppleMusic => Color32::from_rgb(250, 36, 60),
+            ImportSource::YouTubeMusic => Color32::from_rgb(255, 0, 0),
+            ImportSource::SoundCloud => Color32::from_rgb(255, 85, 0),
+            ImportSource::Deezer => Color32::from_rgb(162, 56, 255),
+            ImportSource::Audius => Color32::from_rgb(204, 15, 224),
+            ImportSource::AmazonMusic => Color32::from_rgb(37, 209, 218),
+            ImportSource::List => Color32::from_rgb(160, 160, 170),
+        }
+    }
 }
 
 pub enum ImportOutcome {
@@ -253,6 +324,8 @@ pub struct App {
     pub drift: f32,
     /// Start the next page at the top (pages otherwise remember where they were scrolled).
     pub scroll_to_top: bool,
+    /// "Start with Windows" state, read once (asking the registry means starting a process).
+    pub startup_enabled: Option<bool>,
     pub mini_at: Instant,
     // Free mode
     pub local: LocalPlayer,
@@ -338,6 +411,7 @@ impl App {
             size_checked: false,
             drift: 0.0,
             scroll_to_top: false,
+            startup_enabled: None,
             mini_at: Instant::now(),
             local: LocalPlayer::new(70),
             free_lib: FreeLibrary::load(),
@@ -991,22 +1065,28 @@ impl App {
     }
 
     /// Start importing a link or pasted list (Free mode → local playlist, Spotify mode → Spotify playlist).
-    pub fn start_import(&mut self, ctx: &egui::Context, text: String) -> ImportJob {
+    pub fn start_import(&mut self, ctx: &egui::Context, text: String, name: Option<String>) -> ImportJob {
         let progress = Arc::new(free::Progress::default());
         let (p2, shield, sp) = (progress.clone(), self.shield.clone(), self.sp.clone());
         let free_mode = self.free_mode();
         let promise = spawn(ctx, move || {
             if free_mode {
-                return free::import(&shield, sp.as_deref(), &text, &p2).map(ImportOutcome::Local);
+                return free::import(&shield, sp.as_deref(), &text, &p2).map(|mut imp| {
+                    if let Some(n) = name {
+                        imp.name = n;
+                    }
+                    ImportOutcome::Local(imp)
+                });
             }
             let sp = sp.ok_or("Connect Spotify first.")?;
-            let (name, wanted) = match free::collect(&shield, Some(&sp), &text, &p2)? {
+            let (name_from_source, wanted) = match free::collect(&shield, Some(&sp), &text, &p2)? {
                 free::Collected::Wanted(n, w) => (n, w),
                 free::Collected::Ready(n, tracks) => (
                     n,
                     tracks.iter().map(|t| free::Wanted { title: t.title.clone(), artist: t.artist.clone(), isrc: None }).collect(),
                 ),
             };
+            let name = name.unwrap_or(name_from_source);
             let (uris, missing) = free::match_all(&wanted, &p2, |w| free::spotify_match(&sp, w));
             if uris.is_empty() {
                 return Err("None of those songs were found on Spotify.".into());
@@ -1528,23 +1608,26 @@ pub fn relative_date(iso: &str) -> String {
 }
 
 impl eframe::App for App {
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
-        if cfg!(debug_assertions) && std::env::var_os("RUSTIFY_FPS").is_some() {
-            // Debug aid: report repaint rate (the main driver of idle CPU use).
+        if std::env::var_os("RUSTIFY_FPS").is_some() {
+            // Diagnostics: repaint rate and average UI time per frame (the drivers of CPU use).
+            let cpu = frame.info().cpu_usage.unwrap_or(0.0);
             let n = ctx.data_mut(|d| {
-                let c = d.get_temp_mut_or_insert_with(egui::Id::unique("fps"), || (0u32, Instant::now()));
+                let c = d.get_temp_mut_or_insert_with(egui::Id::unique("fps"), || (0u32, 0f32, 0f32, Instant::now()));
                 c.0 += 1;
-                if c.1.elapsed() >= Duration::from_secs(5) {
-                    let n = c.0;
-                    *c = (0, Instant::now());
-                    Some(n)
+                c.1 += cpu;
+                c.2 = c.2.max(cpu);
+                if c.3.elapsed() >= Duration::from_secs(5) {
+                    let r = (c.0, c.1, c.2);
+                    *c = (0, 0.0, 0.0, Instant::now());
+                    Some(r)
                 } else {
                     None
                 }
             });
-            if let Some(n) = n {
-                eprintln!("[fps] {:.1} route={:?} side={:?} overlay={:?}", n as f32 / 5.0, self.route, self.side, self.overlay);
+            if let Some((n, sum, max)) = n {
+                eprintln!("[fps] {:.1} ui={:.2}ms max={:.2}ms route={:?} side={:?} overlay={:?}", n as f32 / 5.0, sum * 1000.0 / n.max(1) as f32, max * 1000.0, self.route, self.side, self.overlay);
             }
             if std::env::var_os("RUSTIFY_FPS_CAUSES").is_some() {
                 for c in ctx.repaint_causes() {

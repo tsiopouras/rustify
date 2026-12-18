@@ -594,7 +594,7 @@ pub fn liked(app: &mut App, ui: &mut Ui) {
         title: "Liked Songs",
         description: "",
         owner: Some((me.name(), None)),
-        meta: format!("{total} songs"),
+        meta: songs(total),
     });
     let ctx_uri = format!("spotify:user:{}:collection", me.id);
     let play = liked_play_request(app, &me.id, 0);
@@ -770,7 +770,7 @@ pub fn album(app: &mut App, ui: &mut Ui, id: &str) {
     tint_from(app, ui, small.as_deref());
     let artist = meta.artists.first().cloned().unwrap_or_default();
     let total_ms: u64 = pager.lock().items.iter().map(|t| t.duration_ms).sum();
-    let mut meta_line = format!("{} • {} songs", meta.year(), meta.total_tracks);
+    let mut meta_line = format!("{} • {}", meta.year(), songs(meta.total_tracks));
     if total_ms > 0 && pager.lock().done {
         meta_line.push_str(&format!(", {}", fmt_total(total_ms)));
     }

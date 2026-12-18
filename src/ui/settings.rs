@@ -108,7 +108,7 @@ pub fn settings(app: &mut App, ui: &mut Ui) {
         ui.add_space(6.0);
         row(ui, &pal, "Import playlists", "From Spotify, Deezer, Audius, Apple Music, YouTube Music, SoundCloud, Amazon Music or any song list.", |ui| {
             if pill(ui, &pal, "Import…", false).clicked() {
-                app.act(Action::OpenModal(|| Modal::Import { text: String::new(), job: None }));
+                app.act(Action::OpenModal(Modal::import));
             }
         });
     });
@@ -369,10 +369,13 @@ pub fn settings(app: &mut App, ui: &mut Ui) {
                 app.act(Action::OpenExternal(config_dir().display().to_string()));
             }
         });
-        let mut on_start = crate::startup::is_enabled();
+        let mut on_start = *app.startup_enabled.get_or_insert_with(crate::startup::is_enabled);
         if switch_row(ui, &pal, "Start with Windows", "Open Rustify minimized when you sign in to your PC.", &mut on_start) {
             match crate::startup::set(on_start) {
-                Ok(()) => app.toast(if on_start { "Rustify will start with Windows" } else { "Rustify won't start with Windows" }, ToastKind::Success),
+                Ok(()) => {
+                    app.startup_enabled = Some(on_start);
+                    app.toast(if on_start { "Rustify will start with Windows" } else { "Rustify won't start with Windows" }, ToastKind::Success)
+                }
                 Err(e) => app.toast(format!("Couldn't change startup: {e}"), ToastKind::Error),
             }
         }

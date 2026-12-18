@@ -496,3 +496,11 @@ pub fn link_label(ui: &mut Ui, pal: &Palette, text: &str, font: egui::FontId, co
 pub fn menu_item(ui: &mut Ui, glyph: &str, text: &str) -> Response {
     ui.add(egui::Button::new(RichText::new(format!("{glyph}   {text}")).size(13.5)).frame_when_inactive(false).min_size(Vec2::new(220.0, 30.0)))
 }
+
+/// "1 song" / "12 songs".
+pub fn songs(n: impl TryInto<u64>) -> String {
+    match n.try_into().unwrap_or(0) {
+        1 => "1 song".into(),
+        n => format!("{n} songs"),
+    }
+}
