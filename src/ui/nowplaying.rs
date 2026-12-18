@@ -15,8 +15,8 @@ use egui_phosphor::regular as icon;
 pub fn side_panel(app: &mut App, ui: &mut Ui) {
     let pal = app.pal;
     let card = ui.max_rect();
-    if app.side == Side::Lyrics {
-        // Lyrics sit on the cover's colours, like the full-screen view.
+    if matches!(app.side, Side::Lyrics | Side::NowPlaying) && app.player.item().is_some() {
+        // Now Playing and Lyrics sit on the cover's colours, like the full-screen view.
         let mut c = ui.new_child(UiBuilder::new().max_rect(card));
         c.set_clip_rect(card);
         backdrop(app, &c, card);
@@ -175,19 +175,15 @@ fn lyrics_card(app: &mut App, ui: &mut Ui, t: &Track) {
     }
     app.lyrics_wanted = true;
     let Some((_, p)) = app.lyrics.as_ref().filter(|(id, _)| *id == t.uri) else { return };
-    let lines: Vec<(String, f32)> = match p.ready() {
-        Some(Ok(Lyrics::Synced(lines))) => {
-            let pos = (app.player.progress_ms() as i64 + app.s.lyrics_offset_ms + 150).max(0) as u64;
-            let c = current_line(lines, pos).unwrap_or(0);
-            (c.saturating_sub(1)..(c + 3).min(lines.len()))
-                .map(|i| (if lines[i].text.is_empty() { "♪".to_string() } else { lines[i].text.clone() }, if i == c { 1.0 } else { 0.45 }))
-                .collect()
-        }
-        Some(Ok(Lyrics::Plain(text))) => text.lines().filter(|l| !l.trim().is_empty()).take(4).map(|l| (l.to_string(), 0.85)).collect(),
+    let lyrics = match p.ready() {
+        Some(Ok(l @ (Lyrics::Synced(_) | Lyrics::Plain(_)))) => l.clone(),
         _ => return,
     };
-    let tint = theme::lerp_color(app.tint, Color32::BLACK, 0.35);
-    let resp = Frame::new().fill(tint).corner_radius(12).inner_margin(Margin::same(16)).show(ui, |ui| {
+    let pos = (app.player.progress_ms() as i64 + app.s.lyrics_offset_ms + 150).max(0) as u64;
+    let playing = app.player.is_playing();
+    let animations = app.s.animations;
+    let mut moving = false;
+    let resp = Frame::new().fill(Color32::from_black_alpha(70)).corner_radius(12).inner_margin(Margin::same(16)).show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.horizontal(|ui| {
             ui.label(RichText::new("Lyrics").font(theme::bold(15.0)).color(Color32::WHITE));
@@ -196,19 +192,81 @@ fn lyrics_card(app: &mut App, ui: &mut Ui, t: &Track) {
             });
         });
         ui.add_space(8.0);
-        for (text, a) in &lines {
-            ui.add(egui::Label::new(RichText::new(text).font(theme::black(19.0)).color(with_alpha(Color32::WHITE, *a))).wrap());
-            ui.add_space(4.0);
+        let w = ui.available_width();
+        let font = theme::black(19.0);
+        let lh = 23.0;
+        match &lyrics {
+            Lyrics::Synced(lines) => {
+                // Every line is laid out (egui caches the galleys); the view glides to the sung one.
+                let (rect, _) = ui.allocate_exact_size(Vec2::new(w, 132.0), Sense::hover());
+                let cur = current_line(lines, pos);
+                let fonts_job = |i: usize| {
+                    let text = if lines[i].text.trim().is_empty() { "♪" } else { lines[i].text.as_str() };
+                    if Some(i) == cur {
+                        let next = lines.get(i + 1).map(|l| l.ms).unwrap_or(lines[i].ms + 5000);
+                        sweep_job(text, font.clone(), lh, Color32::WHITE, 1.0, sung_chars(text, lines[i].ms, next, pos), w)
+                    } else {
+                        plain_job(text, font.clone(), lh, Color32::WHITE, w)
+                    }
+                };
+                let galleys: Vec<_> = (0..lines.len()).map(|i| ui.painter().layout_job(fonts_job(i))).collect();
+                let gap = 6.0;
+                let mut tops = Vec::with_capacity(lines.len());
+                let mut y = 0.0;
+                for g in &galleys {
+                    tops.push(y);
+                    y += g.size().y + gap;
+                }
+                // The sung line leads the card; the next ones follow below it.
+                let target = cur.map(|c| tops[c] - 2.0).unwrap_or(-lh);
+                let (off, m) = if animations { glide(ui.ctx(), Id::unique("np_lyrics_glide"), target, 0.55, None) } else { (target, false) };
+                moving = m;
+                let p = ui.painter().with_clip_rect(rect);
+                for (i, g) in galleys.into_iter().enumerate() {
+                    let top = rect.top() + tops[i] - off;
+                    if top > rect.bottom() || top + g.size().y < rect.top() {
+                        continue;
+                    }
+                    // Brightness by distance from the sung line, faded near the card's edges.
+                    let dist = cur.map(|c| (i as i64 - c as i64).unsigned_abs()).unwrap_or(2);
+                    let level = match dist {
+                        0 => 1.0,
+                        1 => 0.42,
+                        _ => 0.28,
+                    };
+                    let mid = top + g.size().y / 2.0;
+                    let edge = ((mid - rect.top()) / 22.0).min((rect.bottom() - mid) / 30.0).clamp(0.0, 1.0);
+                    let pos = Pos2::new(rect.left(), top);
+                    if Some(i) == cur {
+                        // The sung line keeps its own per-word colours.
+                        p.galley(pos, g, Color32::WHITE);
+                    } else {
+                        p.galley_with_override_text_color(pos, g, with_alpha(Color32::WHITE, level * edge));
+                    }
+                }
+            }
+            Lyrics::Plain(text) => {
+                for l in text.lines().filter(|l| !l.trim().is_empty()).take(4) {
+                    ui.add(egui::Label::new(RichText::new(l).font(font.clone()).color(with_alpha(Color32::WHITE, 0.85))).wrap());
+                    ui.add_space(4.0);
+                }
+            }
+            _ => {}
         }
     });
+    if moving {
+        app.wants_fast = true;
+    } else if playing && matches!(lyrics, Lyrics::Synced(_)) {
+        app.wants_ambient = true;
+    }
     let r = ui.interact(resp.response.rect, Id::unique("np_lyrics_card"), Sense::click());
     if r.on_hover_cursor(CursorIcon::PointingHand).on_hover_text("Open lyrics").clicked() {
         app.side = Side::Lyrics;
     }
 }
 
-fn info_card(ui: &mut Ui, pal: &theme::Palette, f: impl FnOnce(&mut Ui)) {
-    Frame::new().fill(pal.surface).corner_radius(10).inner_margin(Margin::same(14)).show(ui, |ui| {
+fn info_card(ui: &mut Ui, _pal: &theme::Palette, f: impl FnOnce(&mut Ui)) {
+    Frame::new().fill(Color32::from_black_alpha(70)).corner_radius(10).inner_margin(Margin::same(14)).show(ui, |ui| {
         ui.set_width(ui.available_width());
         f(ui);
     });
@@ -442,21 +500,30 @@ pub fn lyrics_view(app: &mut App, ui: &mut Ui, big: bool) {
             let id = Id::unique(("lyrics_scroll", big));
             let user_scrolled_at = ui.ctx().data(|d| d.get_temp::<f64>(id.with("user"))).unwrap_or(-100.0);
             let now = ui.input(|i| i.time);
-            // Scroll only when the sung line changes (or auto-follow resumes after the user scrolled):
-            // re-issuing the scroll every frame would keep a full-rate animation running.
-            let cur_key = cur.map(|c| c as i64).unwrap_or(-1);
-            let scrolled_for = ui.ctx().data(|d| d.get_temp::<i64>(id.with("scrolled_for")));
-            let follow = now - user_scrolled_at > 3.0 && scrolled_for != Some(cur_key);
-            if follow {
-                ui.ctx().data_mut(|d| d.insert_temp(id.with("scrolled_for"), cur_key));
+            // Follow the sung line with an eased glide (egui's own scroll-to jumps in ~0.2 s).
+            // The line's position comes from the previous frame's layout.
+            let follow = now - user_scrolled_at > 3.0;
+            let was_following = ui.ctx().data(|d| d.get_temp::<bool>(id.with("following"))).unwrap_or(true);
+            let actual = ui.ctx().data(|d| d.get_temp::<f32>(id.with("actual"))).unwrap_or(0.0);
+            let target = ui.ctx().data(|d| d.get_temp::<f32>(id.with("target")));
+            let mut area = egui::ScrollArea::vertical().id_salt(id).auto_shrink([false, false]).scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden);
+            if follow && let Some(target) = target {
+                let (y, moving) = glide(ui.ctx(), id.with("glide"), target, 0.65, (!was_following).then_some(actual));
+                area = area.vertical_scroll_offset(y.max(0.0));
+                if moving && app.s.animations {
+                    app.wants_fast = true;
+                }
             }
-            let out = egui::ScrollArea::vertical().id_salt(id).auto_shrink([false, false]).show(ui, |ui| {
+            ui.ctx().data_mut(|d| d.insert_temp(id.with("following"), follow));
+            let mut follow_y: Option<f32> = None;
+            let out = area.show(ui, |ui| {
+                let content_top = ui.max_rect().top();
                 let clip = ui.clip_rect();
                 let view_h = clip.height();
                 // Lines fade out as they approach the top and bottom edges of the view.
                 let edge = |y: f32| ((y - clip.top() + 10.0) / (view_h * 0.16)).min((clip.bottom() - y) / (view_h * 0.22)).clamp(0.0, 1.0);
-                // Keep the sung line in the upper third: pad the target rect downward before centring.
-                let follow_rect = |r: Rect| Rect::from_min_max(r.min, Pos2::new(r.max.x, r.max.y + view_h * 0.3));
+                // Keep the sung line about a third of the way down the view.
+                let mut follow_at = |r: Rect| follow_y = Some((r.top() - content_top - view_h * if big { 0.32 } else { 0.25 }).max(0.0));
                 ui.with_layout(Layout::top_down(align), |ui| {
                     ui.add_space(if big { view_h * 0.32 } else { view_h * 0.25 });
                     // Intro: animated dots until the first line starts.
@@ -464,8 +531,8 @@ pub fn lyrics_view(app: &mut App, ui: &mut Ui, big: bool) {
                     if first > 3000 {
                         let active = cur.is_none();
                         let r = gap_dots(ui, fs, base, active, pos as f32 / first as f32, id.with("intro"));
-                        if active && follow {
-                            ui.scroll_to_rect(follow_rect(r), Some(Align::Center));
+                        if active {
+                            follow_at(r);
                         }
                         ui.add_space(gap);
                     }
@@ -477,8 +544,8 @@ pub fn lyrics_view(app: &mut App, ui: &mut Ui, big: bool) {
                             let active = cur == Some(i);
                             let p = (pos.saturating_sub(line.ms)) as f32 / (next - line.ms) as f32;
                             let r = gap_dots(ui, fs, base, active, p, id.with(("gap", i)));
-                            if active && follow {
-                                ui.scroll_to_rect(follow_rect(r), Some(Align::Center));
+                            if active {
+                                follow_at(r);
                             }
                             ui.add_space(gap);
                             continue;
@@ -523,8 +590,8 @@ pub fn lyrics_view(app: &mut App, ui: &mut Ui, big: bool) {
                                 ui.close();
                             }
                         });
-                        if Some(i) == cur && follow {
-                            ui.scroll_to_rect(follow_rect(r.rect), Some(Align::Center));
+                        if Some(i) == cur {
+                            follow_at(r.rect);
                         }
                         ui.add_space(gap);
                     }
@@ -532,12 +599,16 @@ pub fn lyrics_view(app: &mut App, ui: &mut Ui, big: bool) {
                     source_note(ui, &pal);
                 });
             });
+            ui.ctx().data_mut(|d| {
+                d.insert_temp(id.with("actual"), out.state.clamped_offset().y);
+                match follow_y {
+                    Some(y) => d.insert_temp(id.with("target"), y),
+                    None => d.insert_temp(id.with("target"), 0.0f32),
+                }
+            });
             // Let the user scroll freely; auto-follow resumes after 3 s.
             if ui.rect_contains_pointer(out.inner_rect) && ui.input(|i| i.smooth_scroll_delta.y.abs() > 0.0) {
-                ui.ctx().data_mut(|d| {
-                    d.insert_temp(id.with("user"), now);
-                    d.remove::<i64>(id.with("scrolled_for"));
-                });
+                ui.ctx().data_mut(|d| d.insert_temp(id.with("user"), now));
             }
         }
         Lyrics::Plain(text) => {
@@ -558,6 +629,24 @@ pub fn lyrics_view(app: &mut App, ui: &mut Ui, big: bool) {
         Lyrics::Instrumental => lyrics_message(ui, &pal, icon::MUSIC_NOTES, "Instrumental", "Enjoy the music — this track has no lyrics.", big),
         Lyrics::NotFound => lyrics_message(ui, &pal, icon::MICROPHONE_SLASH, "No lyrics for this song", "LRCLIB doesn't have lyrics for it yet.", big),
     }
+}
+
+/// Ease a value toward `target` over `dur` seconds (ease-out cubic). `reset` restarts the glide
+/// from `from_now`, e.g. the user's own scroll position. Returns (value, still moving).
+fn glide(ctx: &egui::Context, id: Id, target: f32, dur: f64, reset: Option<f32>) -> (f32, bool) {
+    let now = ctx.input(|i| i.time);
+    let (mut from, mut to, mut start) = ctx.data(|d| d.get_temp::<(f32, f32, f64)>(id)).unwrap_or((target, target, -100.0));
+    let at = |from: f32, to: f32, start: f64| {
+        let t = ((now - start) / dur).clamp(0.0, 1.0) as f32;
+        from + (to - from) * (1.0 - (1.0 - t).powi(3))
+    };
+    if let Some(r) = reset {
+        (from, to, start) = (r, target, now);
+    } else if (to - target).abs() > 0.5 {
+        (from, to, start) = (at(from, to, start), target, now);
+    }
+    ctx.data_mut(|d| d.insert_temp(id, (from, to, start)));
+    (at(from, to, start), now - start < dur)
 }
 
 /// How many characters of a line have been sung. LRCLIB times whole lines, so the pace within a
@@ -780,19 +869,19 @@ pub fn backdrop(app: &mut App, ui: &Ui, rect: Rect) {
     let p = &p;
     let base = theme::lerp_color(app.backdrop[0], Color32::BLACK, 0.55);
     p.rect_filled(rect, 0, base);
-    // Drift only while music plays, so a paused screen costs nothing.
-    if app.s.animations && app.player.is_playing() {
+    // Slow drift while music plays and the window is in front; frozen otherwise (costs nothing).
+    if app.s.animations && app.player.is_playing() && ui.input(|i| i.viewport().focused.unwrap_or(true)) {
         app.drift += ui.input(|i| i.stable_dt).min(0.1);
-        app.wants_anim = true;
+        app.wants_ambient = true;
     }
     let t = app.drift;
     let anchors = [(0.18, 0.22), (0.82, 0.18), (0.78, 0.82), (0.22, 0.78), (0.5, 0.5)];
-    let speeds = [0.11, 0.083, 0.097, 0.071, 0.059];
+    let speeds = [0.34, 0.27, 0.31, 0.23, 0.19];
     let size = rect.width().max(rect.height());
     for (i, ((ax, ay), sp)) in anchors.iter().zip(speeds).enumerate() {
         let ph = t * sp + i as f32 * 1.7;
-        let c = rect.min + Vec2::new(rect.width() * (ax + 0.13 * ph.cos()), rect.height() * (ay + 0.13 * (ph * 1.3).sin()));
-        let breathe = 1.0 + 0.07 * (ph * 0.8).sin();
+        let c = rect.min + Vec2::new(rect.width() * (ax + 0.2 * ph.cos()), rect.height() * (ay + 0.2 * (ph * 1.3).sin()));
+        let breathe = 1.0 + 0.12 * (ph * 0.8).sin();
         let radius = size * breathe * if i == 4 { 0.5 } else { 0.62 };
         theme::radial_blob(p, c, radius, with_alpha(app.backdrop[i], 0.85));
     }

@@ -1,64 +1,123 @@
 <p align="center">
-  <img src="assets/logo.png" width="120" alt="Rustify logo">
+  <img src="assets/logo.png" width="112" alt="Rustify logo">
 </p>
 
 <h1 align="center">RUSTIFY</h1>
-<p align="center"><b>Music, refined.</b><br>Your music. Your experience.</p>
+
+<p align="center">
+  <b>Your Spotify library in a native Rust app: fast, private, with lyrics you'll actually watch.</b><br>
+  Music, refined.
+</p>
+
+<p align="center">
+  <a href="../../releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/tsiopouras/rustify?label=download&color=1e6be5"></a>
+  <img alt="Platform" src="https://img.shields.io/badge/platform-Windows%2010%20%7C%2011-1e6be5">
+  <img alt="Built with Rust" src="https://img.shields.io/badge/built%20with-Rust%20%2B%20egui-4fc3f7">
+  <img alt="Status" src="https://img.shields.io/badge/status-active-4fc3f7">
+</p>
+
 <p align="center">Created by <b>Trampis</b> • <b>Gvnx</b> • <b>Claude</b></p>
 
 ---
 
-Rustify is a fast, native desktop music player for your **real Spotify account**, written entirely in Rust (egui). Your playlists, Liked Songs, albums, artists and podcasts appear exactly as they are on Spotify, and every change you make — liking a song, creating or editing a playlist, following an artist — is saved to your Spotify account.
+Rustify is a desktop music player for your **real Spotify account**, written entirely in Rust. Your playlists, Liked Songs, albums, artists and podcasts appear exactly as they are on Spotify, and every change you make in Rustify is saved to your account. No Premium? **Free mode** streams full-length songs from Audius with no account at all.
+
+One small `.exe`, with no browser engine, installer or telemetry.
 
 ![Home](docs/screenshots/home.png)
 
-| Full-screen player with synced lyrics | Playlist |
+| Full-screen player with synced lyrics | Mini player |
 |---|---|
-| ![Full screen](docs/screenshots/fullscreen.png) | ![Playlist](docs/screenshots/playlist.png) |
+| ![Full screen](docs/screenshots/fullscreen.png) | ![Mini player](docs/screenshots/mini.png) |
 
 <sub>Screenshots use the built-in test data (made-up artists and generated covers).</sub>
 
+## Why Rustify?
+
+| | **Rustify** | **Official Spotify desktop app** |
+|---|---|---|
+| **UI technology** | Native Rust + egui, drawn with OpenGL | Chromium Embedded Framework (a full browser engine) |
+| **Download** | One ~16 MB `.exe`, no installer | Installer plus a bundled browser runtime |
+| **Memory** | About 40 MB of private memory in our test runs (see below) | Several Chromium processes |
+| **Idle CPU** | Redraws about once a second when paused, and every few seconds while minimised | — |
+| **Lyrics** | Synced, word-by-word sweep, full screen over the cover's colours, select and copy | Synced lyrics (Spotify's own catalogue) |
+| **Privacy** | **Rustify Shield**: a firewall for every connection the app makes, with a live log and your own block rules | Spotify's own analytics |
+| **Audio playback** | Spotify mode: Spotify plays the audio on your chosen device (this PC by default). Free mode: Rustify streams and plays full songs itself | Plays in-app |
+
+**About those numbers.** They come from Rustify's built-in diagnostics (`RUSTIFY_FPS=1`) on our Linux test machine with software rendering. Your PC will differ, so measure it yourself in Task Manager. In **Spotify mode**, audio is played by the Spotify app on the device you choose. If that's this PC, the Spotify app runs in the background alongside Rustify, so count both. **Free mode** needs nothing else running.
+
 ## Features
 
-- **Your Spotify library** — playlists (in your order, with covers), Liked Songs, saved albums, followed artists, followed podcasts, recently played, your top artists and tracks, profile.
-- **Real changes, synced to Spotify** — like/unlike, save albums, follow artists and podcasts, create, rename and delete playlists, add and remove songs.
-- **Full player** — play/pause, previous/next, seeking, volume (drag, scroll or type an exact number), shuffle, repeat track/context, queue, device picker (Spotify Connect), sleep timer, mini player, global media keys.
-- **Lyrics, first class** — synced lyrics with a word-by-word sweep across the active line, lines that fade with distance, smooth auto-scroll, click a line to jump to it, select & copy, animated instrumental breaks and a timing offset. A live lyrics card sits in Now Playing, and the full-screen view puts cover, controls and lyrics side by side over a softly moving background painted from the cover's own colours.
-- **Free mode (no Premium needed)** — full-length songs from [Audius](https://audius.co), played by Rustify itself, with playlists and Liked Songs stored on your computer. Only full songs — never previews. If Spotify reports that Premium is missing, Rustify offers to switch.
-- **Import playlists** from Spotify, Deezer, Audius, Apple Music, YouTube Music, SoundCloud, Amazon Music or any song list / CSV export: pick the app, then paste a link or drop a CSV file onto the window. In Spotify mode an import becomes a real Spotify playlist; in Free mode, a local one.
-- **Plays on this PC by default** — if no Spotify device is active, Rustify starts the Spotify app here (minimised) and plays on it.
-- **Discord status** ("Listening to Rustify" with song, cover and time), **Start with Windows**, a custom title bar, a cover-tinted player dock and a redesigned mini player.
-- **Search** — songs, artists, albums, playlists and podcasts; recent searches; genre tiles from your own taste; paste any Spotify link to open it (tracking parameters stripped).
-- **Your Library** — grid or list, sort (custom order, recently added, alphabetical, creator), filter, pin items to the top. Inside playlists and Liked Songs, sort songs by date added (newest or oldest), title, artist, album or duration — remembered per playlist.
-- **Rustify Shield** — a firewall for every connection the app makes, with a live log, a built-in ad/tracker blocklist, strict mode and your own block rules.
-- **Personalisation** — 6 dark themes (Ember is the signature), 8 accent colours, interface density, artwork corners, interface size, motion, colours-from-artwork, ambient backdrop.
-- **Quick jump (Ctrl K)**, keyboard shortcuts (press `?`), persistent preferences and window position.
+- **Your Spotify library**: playlists in your order with covers, Liked Songs, saved albums, followed artists and podcasts, recently played, your top artists and tracks, profile.
+- **Real changes, synced to Spotify**: like/unlike, save albums, follow artists and podcasts, create, rename and delete playlists, add and remove songs.
+- **Full player**
+  - Play/pause, previous/next, seeking, shuffle, repeat.
+  - Volume: drag, scroll, or type an exact number.
+  - Queue, device picker (Spotify Connect), sleep timer, global media keys.
+  - Plays on **this PC by default**, starting Spotify here when it isn't running.
+- **Lyrics, first class**
+  - Synced lyrics with a word-by-word sweep, and lines that glide into place and fade with distance.
+  - Click a line to jump to it; select and copy.
+  - Animated instrumental breaks and a timing offset.
+  - A live lyrics card in Now Playing, and a full-screen view with cover, controls and lyrics over a moving background painted from the cover's colours.
+- **Mini player**: a compact bar or a large-artwork card, pin on top, live lyric line, scroll to change the volume.
+- **Free mode (no Premium needed)**: full-length songs from [Audius](https://audius.co), streamed and played by Rustify itself. Playlists and Liked Songs are stored on your computer. Full songs only, never previews.
+- **Import playlists** from Spotify, Apple Music, YouTube Music, SoundCloud, Deezer, Audius, Amazon Music or any CSV / song list: pick the app, then paste a link or drop a CSV file.
+- **Search**: songs, artists, albums, playlists and podcasts; recent searches; paste any Spotify link to open it.
+- **Your Library**: grid or list, sorting, filtering, pinning, and per-playlist song order (newest first, title, artist and more).
+- **Rustify Shield**: built-in ad/tracker blocklist, strict mode, live connection log, your own rules.
+- **Personal**
+  - 6 dark themes and 8 accent colours. *Graphite + Ocean blue* is the signature look.
+  - Density, artwork corners, interface size, motion.
+  - **Discord status**, **Start with Windows** (resumes your last song), and a custom title bar.
+- **Quick jump (Ctrl K)**, keyboard shortcuts (press `?`), and remembered preferences and window position.
 
 ## Getting started
 
-1. **Download** `Rustify.exe` from the [latest release](../../releases/latest) and run it. No installer needed.
-2. Rustify walks you through connecting Spotify the first time:
-   1. Open the [Spotify Developer Dashboard](https://developer.spotify.com/dashboard) and **Create app** (any name).
-   2. Add the Redirect URI **`http://127.0.0.1:8898/callback`** exactly, and tick **Web API**.
-   3. Paste the app's **Client ID** into Rustify and click **Connect with Spotify**.
-3. Approve in your browser — you're in. The session is kept in Windows Credential Manager; no password or client secret is ever stored.
+### 1. Download
 
-**Spotify's requirements:** controlling playback through Spotify's API needs **Spotify Premium**. Since February 2026, a development-mode Spotify app needs its owner to have Premium and can be used by up to 5 accounts you list under *User Management*.
+Grab **`Rustify.exe`** from the [latest release](../../releases/latest) and run it. There's no installer. Windows SmartScreen may warn about a new, unsigned app: choose **More info → Run anyway**.
 
-**Where does the sound come from?** Rustify is a Spotify Connect controller: audio plays through the Spotify app on the device you pick (this PC, your phone, a speaker). Keep the Spotify app installed and signed in on the device you want to play on.
+### 2. Pick how you listen
+
+- **Spotify mode** (Spotify Premium): your real library, controlled through Spotify's official API. Continue to step 3.
+- **Free mode** (no account): on the welcome screen, click **No Spotify Premium? Use Rustify Free mode** and you're done.
+
+### 3. Connect Spotify (two minutes, once)
+
+Spotify requires each independent app to use its own developer key, so Rustify asks you to make one:
+
+1. Open the **[Spotify Developer Dashboard](https://developer.spotify.com/dashboard)**, sign in, and click **Create app**.
+2. Fill in:
+   - **App name / description**: anything, for example *Rustify*.
+   - **Redirect URI**: `http://127.0.0.1:8898/callback`. Copy it exactly and click **Add**.
+   - **Which API/SDKs are you planning to use?** Tick **Web API**.
+3. Save, open the app's **Settings**, and copy the **Client ID**. You don't need the Client secret.
+4. Paste the Client ID into Rustify, click **Connect with Spotify**, and approve in your browser.
+
+Your session is kept in Windows Credential Manager. Rustify never sees or stores your password or a client secret.
+
+> **Spotify's rules since February 2026 (Development Mode)**
+> - The **owner of the developer app must have Spotify Premium**, or every request is refused.
+> - Up to **5 Spotify accounts** can use one developer app. Add friends under **User Management** in the dashboard (name + Spotify e-mail).
+> - Controlling playback needs **Premium** on the listening account too.
+>
+> If Rustify says *"Spotify refused this request"*, one of these is usually why. Rustify then offers to switch to Free mode.
 
 ## Honest limitations
 
-Rustify uses only Spotify's official Web API, so some things are outside its control:
+Rustify uses only official, documented services, so some things are outside its control:
 
-- **Audio quality / Lossless:** the device's Spotify app streams and decodes the audio at whatever quality it is set to — including Spotify Lossless where your plan and market offer it. The API does not report the stream format, so Rustify shows no Hi-Fi/Lossless badge rather than a guess.
-- **Ads:** Spotify only plays ads on Free accounts, and playback control requires Premium, so Rustify listeners don't hear Spotify ads. Rustify does not modify Spotify's apps or skip ads on Free accounts. Rustify itself contains no web content, ads or trackers, and Shield enforces that.
-- **Lyrics** come from [LRCLIB](https://lrclib.net), an open community database, and are fetched only while a lyrics view is open. Spotify's own lyrics aren't available to independent apps: they come from an internal Spotify service that only Spotify's apps may use. If LRCLIB has no lyrics for a song, Rustify says so.
-- **Free mode** plays only what Audius hosts: millions of full songs, mostly by independent artists. No free, legal service streams full mainstream songs, so imported songs that Audius doesn't have are listed as "not found" instead of being replaced by previews.
-- **Importing:** YouTube, SoundCloud, Apple Music (playlists) and Amazon Music don't let apps read playlists, and Spotify only lets Rustify read playlist links when Premium is present. For those, export the playlist to a CSV file (Exportify for Spotify, TuneMyMusic or Soundiiz for the rest) and drop it onto Rustify — it matches every song. Song links from YouTube / SoundCloud and Apple Music albums work directly.
-- **Word timing:** LRCLIB times whole lines, so the word-by-word sweep inside a line is an estimate.
-- **Discord** needs a free Discord Application ID (Settings → Discord explains how).
-- Spotify no longer gives independent apps recommendations, editorial playlists, artist top tracks or related artists, and the API can add to the queue but not reorder or remove from it. Rustify builds Home from your own listening instead.
+- **Where Spotify audio plays:** Spotify only allows its own apps and certified devices to play Spotify's audio. In Spotify mode, Rustify is the remote: the Spotify app on this PC (started for you, minimised) or another device does the playing. Rustify doesn't use unofficial streaming libraries, because they break Spotify's terms and can get accounts banned.
+- **Audio quality / Lossless:** that Spotify app streams at whatever quality it's set to, Lossless included where your plan offers it. The API doesn't report the stream format, so Rustify shows no Hi-Fi badge rather than a guess.
+- **Ads:** playback control requires Premium, and Premium has no ads. Rustify doesn't modify Spotify's apps.
+- **Lyrics** come from [LRCLIB](https://lrclib.net), an open community database. Spotify's own lyrics are only available to Spotify's apps. LRCLIB times whole lines, so the word-by-word sweep inside a line is an estimate.
+- **Free mode** plays what Audius hosts: millions of full songs, mostly by independent artists. Songs Audius doesn't have are listed as "not found", never swapped for previews.
+- **Importing:**
+  - YouTube, SoundCloud, Apple Music playlists and Amazon Music don't let apps read playlists. Without Premium, Spotify doesn't either.
+  - For those, export a CSV (Exportify for Spotify, TuneMyMusic or Soundiiz for the rest) and drop it onto Rustify.
+- **Spotify API gaps:** no recommendations, editorial playlists, artist top tracks or related artists for independent apps. The queue can be added to but not reordered. Home is built from your own listening instead.
+- **Discord status** needs a free Discord Application ID (Settings → Discord explains how).
 
 ## Keyboard shortcuts
 
@@ -79,21 +138,36 @@ Rustify uses only Spotify's official Web API, so some things are outside its con
 
 ## Building from source
 
-```bash
-# Windows (native)
-cargo build --release
+Run this on Windows, natively:
 
-# Cross-compiling for Windows from Linux
+```bash
+cargo build --release
+```
+
+To build the Windows `.exe` from Linux, run these one after another:
+
+```bash
 rustup target add x86_64-pc-windows-gnu
+```
+
+```bash
 sudo apt install mingw-w64
+```
+
+```bash
 cargo build --release --target x86_64-pc-windows-gnu
 ```
 
-Run the tests with `cargo test`. `tools/mock_spotify.py` is a stand-in Spotify API used to exercise the UI without an account; *debug* builds read `RUSTIFY_API_BASE`, `RUSTIFY_ACCOUNTS_BASE` and `RUSTIFY_LYRICS_BASE` to point at it. Release builds always talk to Spotify.
+- `cargo test` runs the unit tests.
+- `tools/mock_spotify.py` is a stand-in Spotify API for exercising the UI without an account. *Debug* builds read `RUSTIFY_API_BASE` and the other `RUSTIFY_*_BASE` variables to point at it. Release builds always talk to the real services.
+- `RUSTIFY_FPS=1` prints frame rate and UI time per frame, for checking CPU use.
+
+Releases follow [`.github/RELEASE_TEMPLATE.md`](.github/RELEASE_TEMPLATE.md).
 
 ## Credits
 
 Created by **Trampis**, **Gvnx** and **Claude**.
-Built with [egui](https://github.com/emilk/egui). Typeface [Inter](https://rsms.me/inter/) (SIL OFL, see `assets/`), icons [Phosphor](https://phosphoricons.com), lyrics by [LRCLIB](https://lrclib.net).
+
+Built with [egui](https://github.com/emilk/egui). Typeface [Inter](https://rsms.me/inter/) (SIL OFL, see `assets/`), icons [Phosphor](https://phosphoricons.com), lyrics by [LRCLIB](https://lrclib.net), Free-mode music from [Audius](https://audius.co).
 
 Rustify is an independent project that uses the Spotify Web API. It is not affiliated with, sponsored or endorsed by Spotify. Spotify is a trademark of Spotify AB.

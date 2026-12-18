@@ -6,7 +6,7 @@ def mark(size):
     S = size * 4  # supersample
     img = Image.new("RGBA", (S, S), (0, 0, 0, 0))
     grad = Image.new("RGBA", (S, S))
-    a, b = (255, 153, 0), (255, 10, 46)
+    a, b = (0x4f, 0xc3, 0xf7), (0x1e, 0x6b, 0xe5)
     px = grad.load()
     for y in range(S):
         for x in range(S):

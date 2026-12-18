@@ -127,6 +127,11 @@ pub fn pill(ui: &mut Ui, pal: &Palette, text: &str, primary: bool) -> Response {
 
 /// Paint the outside of a rounded rect's corners with `bg` (cheap rounded clipping for meshes).
 pub fn mask_corners(p: &egui::Painter, rect: Rect, r: f32, bg: Color32) {
+    mask_corners_with(p, rect, r, |_| bg);
+}
+
+/// Like `mask_corners`, for a background that changes colour (e.g. the page's header wash).
+pub fn mask_corners_with(p: &egui::Painter, rect: Rect, r: f32, bg_at: impl Fn(Pos2) -> Color32) {
     let r = r.min(rect.width() / 2.0).min(rect.height() / 2.0);
     for (corner, sx, sy) in [
         (rect.left_top(), 1.0, 1.0),
@@ -142,7 +147,7 @@ pub fn mask_corners(p: &egui::Painter, rect: Rect, r: f32, bg: Color32) {
             let (dx, dy) = (-sx * t.cos(), -sy * t.sin());
             pts.push(center + Vec2::new(dx * r, dy * r));
         }
-        p.add(egui::Shape::convex_polygon(pts, bg, Stroke::NONE));
+        p.add(egui::Shape::convex_polygon(pts, bg_at(corner), Stroke::NONE));
     }
 }
 

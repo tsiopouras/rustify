@@ -8,8 +8,8 @@ use eframe::egui::{
 use std::sync::Arc;
 
 /// Brand colours. The logo always uses these, whatever accent the user picks.
-pub const BRAND_ORANGE: Color32 = Color32::from_rgb(255, 153, 0);
-pub const BRAND_RED: Color32 = Color32::from_rgb(255, 10, 46);
+pub const BRAND_LIGHT: Color32 = Color32::from_rgb(0x4f, 0xc3, 0xf7);
+pub const BRAND_DEEP: Color32 = Color32::from_rgb(0x1e, 0x6b, 0xe5);
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Palette {
@@ -380,7 +380,7 @@ pub fn gradient_circle(painter: &Painter, center: Pos2, radius: f32, a: Color32,
 /// The Rustify mark: gradient disc with five rounded signal bars.
 /// `pulse` (0..1) gently animates bar heights (used on loading / welcome screens).
 pub fn draw_logo(painter: &Painter, center: Pos2, radius: f32, pulse: Option<f32>) {
-    gradient_circle(painter, center, radius, BRAND_ORANGE, BRAND_RED);
+    gradient_circle(painter, center, radius, BRAND_LIGHT, BRAND_DEEP);
     let s = radius * 2.0;
     let heights = [0.30, 0.56, 0.80, 0.56, 0.30];
     let bw = s * 0.085;

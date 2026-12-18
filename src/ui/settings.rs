@@ -127,10 +127,14 @@ pub fn settings(app: &mut App, ui: &mut Ui) {
                     ui.painter().text(rect.center(), Align2::CENTER_CENTER, name.chars().next().unwrap_or('?').to_uppercase().to_string(), theme::bold(22.0), pal.on_accent);
                 }
                 ui.add_space(10.0);
+                // Leave room for the two buttons on the right; the text wraps instead of running under them.
+                let text_w = (ui.available_width() - 250.0).max(120.0);
                 ui.vertical(|ui| {
+                    ui.set_max_width(text_w);
                     ui.add_space(6.0);
-                    ui.label(RichText::new(&name).font(theme::bold(17.0)).color(pal.text));
-                    ui.label(RichText::new(if cfg!(windows) { "Signed in with Spotify • session kept in Windows Credential Manager" } else { "Signed in with Spotify • session kept in a private file" }).size(12.5).color(pal.text_dim));
+                    ui.add(egui::Label::new(RichText::new(&name).font(theme::bold(17.0)).color(pal.text)).truncate());
+                    let note = if cfg!(windows) { "Signed in with Spotify · kept safe in Windows Credential Manager" } else { "Signed in with Spotify · kept in a private file" };
+                    ui.add(egui::Label::new(RichText::new(note).size(12.5).color(pal.text_dim)).wrap());
                 });
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if pill(ui, &pal, "Log out", false).clicked() {
@@ -573,7 +577,7 @@ fn stat(ui: &mut Ui, pal: &Palette, width: f32, glyph: &str, value: &str, label:
 
 pub fn about(app: &mut App, ui: &mut Ui) {
     let pal = app.pal;
-    app.page_tint = Some(theme::BRAND_RED);
+    app.page_tint = Some(theme::BRAND_DEEP);
     ui.add_space(40.0);
     ui.vertical_centered(|ui| {
         let (rect, _) = ui.allocate_exact_size(Vec2::splat(150.0), Sense::hover());
@@ -584,7 +588,7 @@ pub fn about(app: &mut App, ui: &mut Ui) {
         } else {
             None
         };
-        ui.painter().circle_filled(rect.center() + Vec2::new(0.0, 10.0), 66.0, with_alpha(theme::BRAND_RED, 0.25));
+        ui.painter().circle_filled(rect.center() + Vec2::new(0.0, 10.0), 66.0, with_alpha(theme::BRAND_DEEP, 0.25));
         theme::draw_logo(ui.painter(), rect.center(), 68.0, pulse);
         ui.add_space(18.0);
         ui.label(RichText::new("RUSTIFY").font(theme::black(52.0)).color(pal.text));

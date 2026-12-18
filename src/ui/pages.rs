@@ -203,7 +203,12 @@ fn now_playing_hero(app: &mut App, ui: &mut Ui) {
         theme::radial_blob(&p, rect.min + Vec2::new(rect.width() * fx, rect.height() * fy), rect.width() * 0.45, with_alpha(c, 0.9));
     }
     theme::gradient_rect(&p, rect, Color32::from_black_alpha(20), Color32::from_black_alpha(90), Vec2::new(1.0, 0.0));
-    mask_corners(ui.painter(), rect, 16.0, pal.bg);
+    let wash = app.wash;
+    let bg_at = |p: Pos2| {
+        let (top, h, a, b) = wash;
+        theme::lerp_color(a, b, ((p.y - top) / h).clamp(0.0, 1.0))
+    };
+    mask_corners_with(ui.painter(), rect, 16.0, bg_at);
 
     let art = Rect::from_min_size(rect.min + Vec2::splat(18.0), Vec2::splat(h - 36.0));
     ui.painter().rect_filled(art.translate(Vec2::new(0.0, 6.0)), 10, Color32::from_black_alpha(80));

@@ -5,10 +5,10 @@ use std::path::PathBuf;
 
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum ThemeId {
-    #[default]
     Ember,
     Midnight,
     Obsidian,
+    #[default]
     Graphite,
     Dusk,
     Oled,
@@ -35,10 +35,10 @@ impl ThemeId {
     }
     pub fn blurb(self) -> &'static str {
         match self {
-            ThemeId::Ember => "Signature warm dark",
+            ThemeId::Ember => "Warm dark",
             ThemeId::Midnight => "Deep blue night",
             ThemeId::Obsidian => "Neutral and calm",
-            ThemeId::Graphite => "Softer, lifted greys",
+            ThemeId::Graphite => "Signature greys",
             ThemeId::Dusk => "Violet twilight",
             ThemeId::Oled => "Pure black for OLED",
         }
@@ -47,13 +47,13 @@ impl ThemeId {
 
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum AccentId {
-    #[default]
     Ember,
     Sunset,
     Crimson,
     Amber,
     Rose,
     Violet,
+    #[default]
     Ocean,
     Mint,
 }
@@ -239,6 +239,8 @@ pub struct Settings {
     // Appearance
     pub theme: ThemeId,
     pub accent: AccentId,
+    /// Set once the 1.0.2 default look (Graphite + Ocean blue) has been applied to older settings.
+    pub look_v2: bool,
     pub density: Density,
     pub art_corners: ArtCorners,
     pub ui_scale: f32,
@@ -269,6 +271,12 @@ pub struct Settings {
     pub lyrics_offset_ms: i64,
 
     pub shield: ShieldSettings,
+    /// Free mode: the last song and where it was playing from, resumed at Windows start-up.
+    pub last_free: Option<(crate::free::FreeTrack, Option<String>)>,
+    /// Mini player: the tall card layout (big artwork) instead of the compact bar.
+    pub mini_card: bool,
+    /// Mini player stays above other windows.
+    pub mini_pinned: bool,
 }
 
 impl Default for Settings {
@@ -280,8 +288,9 @@ impl Default for Settings {
             free_volume: 70,
             discord_rpc: false,
             discord_app_id: String::new(),
-            theme: ThemeId::Ember,
-            accent: AccentId::Ember,
+            theme: ThemeId::Graphite,
+            accent: AccentId::Ocean,
+            look_v2: false,
             density: Density::Comfortable,
             art_corners: ArtCorners::Soft,
             ui_scale: 1.0,
@@ -304,6 +313,9 @@ impl Default for Settings {
             lyrics_centered: false,
             lyrics_offset_ms: 0,
             shield: ShieldSettings::default(),
+            last_free: None,
+            mini_card: false,
+            mini_pinned: true,
         }
     }
 }
@@ -344,6 +356,14 @@ impl Settings {
     }
 
     fn sanitized(mut self) -> Self {
+        // 1.0.2 changed the default look; move people still on the old default (Ember + Ember) to it once.
+        if !self.look_v2 {
+            if self.theme == ThemeId::Ember && self.accent == AccentId::Ember {
+                self.theme = ThemeId::Graphite;
+                self.accent = AccentId::Ocean;
+            }
+            self.look_v2 = true;
+        }
         self.ui_scale = self.ui_scale.clamp(0.75, 1.6);
         self.lyrics_scale = self.lyrics_scale.clamp(0.7, 1.8);
         self.sidebar_width = self.sidebar_width.clamp(220.0, 420.0);

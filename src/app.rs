@@ -240,6 +240,10 @@ pub enum Action {
     AddToPlaylistPicker(Vec<String>),
     ConfirmRemove(String, String),
     Mini(bool),
+    /// Mini player: switch between the bar and card layouts.
+    MiniLayout,
+    /// Mini player: keep above other windows, or not.
+    MiniPin,
     Fullscreen,
     SignOut,
 }
@@ -296,6 +300,10 @@ pub struct App {
     pub wants_anim: bool,
     /// A short transition is running (full frame rate).
     pub wants_fast: bool,
+    /// Slow ambient motion (drifting backdrops, the lyrics card): ~15 fps, only while focused.
+    pub wants_ambient: bool,
+    /// Check artwork memory at the next frame (set on page changes).
+    trim_images: bool,
     pub shield_input: String,
     last_lib_sync: Instant,
     hotkeys: Option<global_hotkey::GlobalHotKeyManager>,
@@ -309,6 +317,8 @@ pub struct App {
     /// Header tint requested by the current page (set during render, shown eased).
     pub page_tint: Option<Color32>,
     pub page_tint_shown: Color32,
+    /// The page's header wash this frame: (top y, height, top colour, bottom colour).
+    pub wash: (f32, f32, Color32, Color32),
     /// Open the playlist editor once that playlist has loaded.
     pub pending_edit_open: Option<String>,
     /// Text in the volume number box while the user is typing.
@@ -320,6 +330,8 @@ pub struct App {
     /// Full-screen view: hide the lyrics column and show only the cover.
     pub overlay_hide_lyrics: bool,
     size_checked: bool,
+    /// Started with Windows: play the last song once the player is ready.
+    resume_pending: bool,
     /// Phase of the moving artwork backdrop (advances only while playing).
     pub drift: f32,
     /// Start the next page at the top (pages otherwise remember where they were scrolled).
@@ -391,6 +403,8 @@ impl App {
             start: Instant::now(),
             wants_anim: false,
             wants_fast: false,
+            wants_ambient: false,
+            trim_images: false,
             shield_input: String::new(),
             last_lib_sync: Instant::now(),
             hotkeys: None,
@@ -402,6 +416,7 @@ impl App {
             pending_saves: Vec::new(),
             pending_edits: Vec::new(),
             page_tint: None,
+            wash: (0.0, 1.0, Color32::BLACK, Color32::BLACK),
             page_tint_shown: pal.bg,
             pending_edit_open: None,
             volume_input: None,
@@ -409,6 +424,7 @@ impl App {
             backdrop: Vec::new(),
             overlay_hide_lyrics: false,
             size_checked: false,
+            resume_pending: std::env::args().any(|a| a == "--minimized"),
             drift: 0.0,
             scroll_to_top: false,
             startup_enabled: None,
@@ -566,6 +582,7 @@ impl App {
     }
 
     fn on_route_change(&mut self) {
+        self.trim_images = true;
         self.route_at = Instant::now();
         self.scroll_to_top = true;
         self.collection_filter.clear();
@@ -603,6 +620,11 @@ impl App {
             Action::TogglePlay => self.player.toggle(&sp, ctx),
             Action::Next => {
                 if !self.player.disallows().skipping_next {
+                    // Show the next song straight away when the queue already says what it is.
+                    let next = (self.player.queue_for == self.player.current_uri())
+                        .then(|| self.player.queue.as_ref().and_then(|q| q.ready()).and_then(|q| q.as_ref().ok()).and_then(|q| q.queue.first().cloned()))
+                        .flatten();
+                    self.player.expect_track(next);
                     self.player.command(&sp, ctx, CmdKind::Next, "Couldn't skip", |sp| sp.next());
                 }
             }
@@ -611,6 +633,7 @@ impl App {
                 if self.player.progress_ms() > 3500 || self.player.disallows().skipping_prev {
                     self.player.seek(&sp, ctx, 0);
                 } else {
+                    self.player.expect_track(None);
                     self.player.command(&sp, ctx, CmdKind::Prev, "Couldn't go back", |sp| sp.previous());
                 }
             }
@@ -757,6 +780,18 @@ impl App {
             Action::AddToPlaylistPicker(uris) => self.modal = Some(Modal::AddToPlaylist { uris, filter: String::new() }),
             Action::ConfirmRemove(uri, name) => self.modal = Some(Modal::ConfirmRemove { uri, name, busy: None }),
             Action::Mini(on) => self.set_mini(ctx, on),
+            Action::MiniLayout => {
+                self.s.mini_card = !self.s.mini_card;
+                self.dirty = true;
+                self.mini_at = Instant::now();
+                self.apply_mini_size(ctx);
+            }
+            Action::MiniPin => {
+                self.s.mini_pinned = !self.s.mini_pinned;
+                self.dirty = true;
+                let level = if self.s.mini_pinned { egui::WindowLevel::AlwaysOnTop } else { egui::WindowLevel::Normal };
+                ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(level));
+            }
             Action::Fullscreen => {
                 self.fullscreen = !self.fullscreen;
                 ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(self.fullscreen));
@@ -780,15 +815,22 @@ impl App {
                 self.fullscreen = false;
                 ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
             }
-            ctx.send_viewport_cmd(egui::ViewportCommand::MinInnerSize(egui::vec2(380.0, 150.0)));
-            ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(460.0, 164.0) * ctx.zoom_factor()));
-            ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(egui::WindowLevel::AlwaysOnTop));
+            self.apply_mini_size(ctx);
+            if self.s.mini_pinned {
+                ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(egui::WindowLevel::AlwaysOnTop));
+            }
         } else {
             ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(egui::WindowLevel::Normal));
             ctx.send_viewport_cmd(egui::ViewportCommand::MinInnerSize(egui::vec2(940.0, 600.0)));
             let size = self.pre_mini_size.take().unwrap_or(egui::vec2(1320.0, 840.0));
             ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(size.max(egui::vec2(940.0, 600.0))));
         }
+    }
+
+    fn apply_mini_size(&self, ctx: &egui::Context) {
+        let (min, size) = if self.s.mini_card { (egui::vec2(280.0, 400.0), egui::vec2(320.0, 470.0)) } else { (egui::vec2(380.0, 150.0), egui::vec2(470.0, 164.0)) };
+        ctx.send_viewport_cmd(egui::ViewportCommand::MinInnerSize(min));
+        ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(size * ctx.zoom_factor()));
     }
 
     pub fn refresh_route(&mut self, ctx: &egui::Context, sp: &Arc<Spotify>) {
@@ -878,6 +920,22 @@ impl App {
             self.s.free_volume = v;
             self.dirty = true;
         }
+        // Remember the song for start-up resume; resume it once when started with Windows.
+        if let Some(t) = self.local.current()
+            && self.s.last_free.as_ref().is_none_or(|(l, _)| l.uri() != t.uri()) {
+                self.s.last_free = Some((t.clone(), self.local.context.clone()));
+                self.dirty = true;
+            }
+        if std::mem::take(&mut self.resume_pending)
+            && self.local.current().is_none()
+            && let Some((t, context)) = self.s.last_free.clone() {
+                self.register_free(std::slice::from_ref(&t));
+                let req = match context {
+                    Some(c) => PlayRequest { context_uri: Some(c), offset_uri: Some(t.uri()), ..Default::default() },
+                    None => PlayRequest { uris: vec![t.uri()], ..Default::default() },
+                };
+                self.play_free(ctx, req);
+            }
         self.player.state = self.local.state();
         self.player.fetched_at = Instant::now();
         self.player.has_polled = true;
@@ -1101,6 +1159,13 @@ impl App {
     /// Spotify-mode bookkeeping. Returns false when the session ended.
     fn tick_spotify(&mut self, ctx: &egui::Context, sp: &Arc<Spotify>) -> bool {
         let sp = sp.clone();
+        // Started with Windows: carry on with the last song, on this PC.
+        if self.resume_pending && self.player.has_polled {
+            self.resume_pending = false;
+            if !self.player.is_playing() {
+                self.player.resume_here(&sp, ctx);
+            }
+        }
         // Session validity (first request result).
         if let Some(Some(Err(e))) = self.store.me.as_ref().map(|p| p.ready()) {
             match e {
@@ -1389,8 +1454,7 @@ impl App {
                 }
                 self.hotkey_error = (!failed.is_empty())
                     .then(|| format!("Another app already owns: {}", failed.join(", ")));
-                let ctx2 = ctx.clone();
-                global_hotkey::GlobalHotKeyEvent::set_event_handler(Some(move |_| ctx2.request_repaint()));
+                hotkey_events(ctx);
                 self.hotkeys = Some(m);
             }
             Err(e) => self.hotkey_error = Some(format!("Media keys unavailable: {e}")),
@@ -1405,7 +1469,7 @@ impl App {
     }
 
     fn handle_input(&mut self, ctx: &egui::Context) {
-        while let Ok(ev) = global_hotkey::GlobalHotKeyEvent::receiver().try_recv() {
+        while let Ok(ev) = hotkey_events(ctx).lock().try_recv() {
             if ev.state == global_hotkey::HotKeyState::Pressed
                 && let Some((_, a)) = self.hotkey_ids.iter().find(|(id, _)| *id == ev.id) {
                     self.actions.push(a.clone());
@@ -1607,6 +1671,33 @@ pub fn relative_date(iso: &str) -> String {
     }
 }
 
+/// Artwork kept in memory (encoded and decoded) past this is dropped on the next page change;
+/// covers still on screen reload from the disk cache within a frame or two.
+const IMAGE_BUDGET: usize = 24 * 1024 * 1024;
+
+fn trim_image_memory(ctx: &egui::Context) {
+    let l = ctx.loaders();
+    let used = l.bytes.lock().iter().map(|x| x.byte_size()).sum::<usize>() + l.image.lock().iter().map(|x| x.byte_size()).sum::<usize>();
+    if used > IMAGE_BUDGET {
+        ctx.forget_all_images();
+    }
+}
+
+/// Media-key events. A handler (rather than the library's own channel, which a handler disables)
+/// forwards them here and wakes the UI, so keys work even while the window sleeps.
+fn hotkey_events(ctx: &egui::Context) -> &'static parking_lot::Mutex<std::sync::mpsc::Receiver<global_hotkey::GlobalHotKeyEvent>> {
+    static EVENTS: std::sync::OnceLock<parking_lot::Mutex<std::sync::mpsc::Receiver<global_hotkey::GlobalHotKeyEvent>>> = std::sync::OnceLock::new();
+    EVENTS.get_or_init(|| {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let ctx = ctx.clone();
+        global_hotkey::GlobalHotKeyEvent::set_event_handler(Some(move |e| {
+            let _ = tx.send(e);
+            ctx.request_repaint();
+        }));
+        parking_lot::Mutex::new(rx)
+    })
+}
+
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
@@ -1647,10 +1738,14 @@ impl eframe::App for App {
                 ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(1320.0, 840.0)));
             }
         }
+        if std::mem::take(&mut self.trim_images) {
+            trim_image_memory(&ctx);
+        }
         self.handle_input(&ctx);
         self.tick(&ctx);
         self.wants_anim = false;
         self.wants_fast = false;
+        self.wants_ambient = false;
 
         if !self.mini {
             ui::titlebar::show(self, ui);
@@ -1666,19 +1761,30 @@ impl eframe::App for App {
         ui::shell::toasts(self, &ctx);
         self.process_actions(&ctx);
 
-        // Repaint cadence: smooth when something animates, otherwise just enough for the clock.
-        let focused = ctx.input(|i| i.viewport().focused.unwrap_or(true));
-        // Repaint only as often as something on screen needs: idle is one frame per second.
-        let after = if self.wants_fast && focused {
-            Duration::from_millis(16)
+        // Repaint only as often as something on screen needs. Background windows get no
+        // animation at all; a minimised one wakes only for playback bookkeeping (media keys and
+        // finished commands wake it straight away).
+        let (focused, minimized) = ctx.input(|i| (i.viewport().focused.unwrap_or(true), i.viewport().minimized.unwrap_or(false)));
+        let playing = self.player.is_playing();
+        let ms = if minimized {
+            if self.free_mode() && playing { 500 } else { 3000 }
+        } else if !focused {
+            if self.free_mode() && playing { 500 } else if playing { 1000 } else { 3000 }
+        } else if self.wants_fast {
+            16
         } else if self.wants_anim {
-            Duration::from_millis(if focused { 33 } else { 100 })
-        } else if self.player.is_playing() {
-            Duration::from_millis(if focused { 250 } else { 1000 })
+            33
+        } else if self.wants_ambient {
+            66
+        } else if playing {
+            250
         } else {
-            Duration::from_millis(1000)
+            1000
         };
-        ctx.request_repaint_after(after);
+        if std::env::var_os("RUSTIFY_FPS_CAUSES").is_some() {
+            eprintln!("[wants] fast={} anim={} ambient={} -> {ms}ms", self.wants_fast, self.wants_anim, self.wants_ambient);
+        }
+        ctx.request_repaint_after(Duration::from_millis(ms));
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {

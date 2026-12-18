@@ -12,7 +12,7 @@ fn ambient(ui: &Ui, t: f32) {
     let p = ui.painter();
     p.rect_filled(rect, 0, Color32::from_rgb(10, 8, 8));
     // Slowly drifting brand-coloured glows.
-    for (i, (c, r)) in [(theme::BRAND_ORANGE, 0.55), (theme::BRAND_RED, 0.5), (Color32::from_rgb(120, 30, 90), 0.45)].iter().enumerate() {
+    for (i, (c, r)) in [(theme::BRAND_LIGHT, 0.55), (theme::BRAND_DEEP, 0.5), (Color32::from_rgb(20, 40, 120), 0.45)].iter().enumerate() {
         let phase = t * 0.08 + i as f32 * 2.1;
         let center = rect.center() + Vec2::new(phase.cos() * rect.width() * 0.25, (phase * 1.3).sin() * rect.height() * 0.2);
         let radius = rect.width().max(rect.height()) * r;
@@ -40,7 +40,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
             ui.set_opacity(1.0 - (1.0 - appear).powi(3));
             ui.add_space(((card.height() - 640.0) / 2.0).max(10.0));
             let (rect, _) = ui.allocate_exact_size(Vec2::splat(120.0), Sense::hover());
-            ui.painter().circle_filled(rect.center() + Vec2::new(0.0, 8.0), 52.0, with_alpha(theme::BRAND_RED, 0.25));
+            ui.painter().circle_filled(rect.center() + Vec2::new(0.0, 8.0), 52.0, with_alpha(theme::BRAND_DEEP, 0.25));
             let waiting = app.sign_in.is_some();
             theme::draw_logo(ui.painter(), rect.center(), 54.0, Some(t * if waiting { 1.2 } else { 0.3 }));
             ui.add_space(14.0);

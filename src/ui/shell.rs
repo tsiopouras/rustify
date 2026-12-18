@@ -69,7 +69,9 @@ pub fn main_layout(app: &mut App, ui: &mut Ui) {
             }
             app.page_tint = None;
             let wash = Rect::from_min_size(card.min, Vec2::new(card.width(), 340.0));
-            theme::gradient_rect(inner.painter(), wash, theme::lerp_color(pal.bg, app.page_tint_shown, 0.5), pal.bg, Vec2::new(0.0, 1.0));
+            let wash_top = theme::lerp_color(pal.bg, app.page_tint_shown, 0.5);
+            theme::gradient_rect(inner.painter(), wash, wash_top, pal.bg, Vec2::new(0.0, 1.0));
+            app.wash = (wash.top(), wash.height(), wash_top, pal.bg);
 
             top_bar(app, &mut inner);
             banners(app, &mut inner);
@@ -989,7 +991,15 @@ pub fn mini_player(app: &mut App, ui: &mut Ui) {
     // Cover-coloured, softly moving background (same as full screen).
     super::nowplaying::backdrop(app, ui, rect);
 
-    // Entrance: fade and rise.
+    // Mouse wheel anywhere: volume, with a brief readout.
+    let wheel: f32 = ui.input(|i| i.raw.events.iter().map(|e| if let egui::Event::MouseWheel { delta, .. } = e { delta.y } else { 0.0 }).sum());
+    if wheel.abs() > 0.01 && ui.rect_contains_pointer(rect) {
+        app.act(Action::VolumeBy(if wheel > 0.0 { 5 } else { -5 }));
+        let now = ui.input(|i| i.time);
+        ui.ctx().data_mut(|d| d.insert_temp(Id::unique("mini_vol_at"), now));
+    }
+
+    // Entrance (and layout switch): fade and rise.
     let t = if app.s.animations { (app.mini_at.elapsed().as_secs_f32() / 0.35).min(1.0) } else { 1.0 };
     let ease = 1.0 - (1.0 - t).powi(3);
     if t < 1.0 {
@@ -999,74 +1009,82 @@ pub fn mini_player(app: &mut App, ui: &mut Ui) {
     let mut root = ui.new_child(UiBuilder::new().max_rect(rect.translate(Vec2::new(0.0, lift))));
     root.set_opacity(ease);
     let ui = &mut root;
+    let rect = rect.translate(Vec2::new(0.0, lift));
 
     let track = app.player.item().cloned();
+    let white = Color32::WHITE;
+    let dim = with_alpha(white, 0.72);
     let pad = 14.0;
-    let art_size = rect.height() - pad * 2.0 - 8.0;
-    let art = Rect::from_min_size(rect.min + Vec2::new(pad, pad + lift), Vec2::splat(art_size));
+    let card = app.s.mini_card;
+
+    // Artwork and the text column.
+    let (art, text_x, text_w, text_top) = if card {
+        // Room below the cover: title, artist, lyric, progress and controls (~200 px).
+        let side = (rect.width() - pad * 2.0).min(rect.height() - pad - 26.0 - 206.0).max(120.0);
+        let art = Rect::from_min_size(Pos2::new(rect.center().x - side / 2.0, rect.top() + pad + 26.0), Vec2::splat(side));
+        (art, rect.left() + pad + 4.0, rect.width() - pad * 2.0 - 8.0, art.bottom() + 14.0)
+    } else {
+        let side = rect.height() - pad * 2.0;
+        let art = Rect::from_min_size(rect.min + Vec2::splat(pad), Vec2::splat(side));
+        (art, art.right() + 14.0, rect.right() - art.right() - 14.0 - 104.0, art.top() + 2.0)
+    };
     for k in 0..4 {
         ui.painter().rect_filled(art.translate(Vec2::new(0.0, 6.0 + k as f32 * 2.0)).expand(k as f32 * 2.0), 12, Color32::from_black_alpha(18));
     }
-    paint_art(app, ui, art, track.as_ref().and_then(|t| t.image(300)), 10, icon::MUSIC_NOTES);
+    paint_art(app, ui, art, track.as_ref().and_then(|t| t.image(if card { 640 } else { 300 })), if card { 14 } else { 10 }, icon::MUSIC_NOTES);
 
-    let x = art.right() + 14.0;
-    let tw = rect.right() - x - 46.0;
-    let white = Color32::WHITE;
-    let p = ui.painter();
     let title = track.as_ref().map(|t| t.name.clone()).unwrap_or_else(|| "Nothing playing".into());
     let artist = track.as_ref().map(|t| t.artist_line()).unwrap_or_default();
-    let g = truncate_galley(ui, &title, theme::black(16.0), white, tw, &p.layout_no_wrap(title.clone(), theme::black(16.0), white));
-    p.galley(Pos2::new(x, art.top() + 2.0), g, white);
-    let dim = with_alpha(white, 0.72);
-    let g = truncate_galley(ui, &artist, theme::medium(12.5), dim, tw, &p.layout_no_wrap(artist.clone(), theme::medium(12.5), dim));
-    p.galley(Pos2::new(x, art.top() + 24.0), g, dim);
+    let (tf, af) = if card { (theme::black(18.0), theme::medium(13.5)) } else { (theme::black(16.0), theme::medium(12.5)) };
+    let p = ui.painter().clone();
+    let g = truncate_galley(ui, &title, tf.clone(), white, text_w, &p.layout_no_wrap(title.clone(), tf.clone(), white));
+    p.galley(Pos2::new(text_x, text_top), g, white);
+    let g = truncate_galley(ui, &artist, af.clone(), dim, text_w, &p.layout_no_wrap(artist.clone(), af.clone(), dim));
+    p.galley(Pos2::new(text_x, text_top + if card { 26.0 } else { 22.0 }), g, dim);
 
-    // Current lyric line, when synced lyrics are loaded.
+    // Live lyric line: the new line slides up as the old one leaves.
+    let lyric_rect = Rect::from_min_size(Pos2::new(text_x, text_top + if card { 50.0 } else { 42.0 }), Vec2::new(text_w, 20.0));
     if let Some(t) = track.as_ref().filter(|t| !t.is_episode() && !t.preview && app.s.lyrics_enabled) {
         app.lyrics_wanted = true;
         if let Some(Some(Ok(crate::lyrics::Lyrics::Synced(lines)))) = app.lyrics.as_ref().filter(|(id, _)| *id == t.uri).map(|(_, p)| p.ready()) {
             let pos = (app.player.progress_ms() as i64 + app.s.lyrics_offset_ms + 150).max(0) as u64;
-            if let Some(i) = crate::lyrics::current_line(lines, pos) {
-                let line = if lines[i].text.is_empty() { "♪".to_string() } else { lines[i].text.clone() };
-                let c = with_alpha(white, 0.9);
-                let g = truncate_galley(ui, &line, theme::bold(12.5), c, tw, &ui.painter().layout_no_wrap(line.clone(), theme::bold(12.5), c));
-                ui.painter().galley(Pos2::new(x, art.top() + 44.0), g, c);
+            let cur = crate::lyrics::current_line(lines, pos);
+            let text_of = |i: Option<usize>| match i {
+                Some(i) if !lines[i].text.trim().is_empty() => lines[i].text.clone(),
+                Some(_) => "♪".to_string(),
+                None => String::new(),
+            };
+            let key = Id::unique("mini_lyric");
+            let now = ui.input(|i| i.time);
+            let (shown, prev, at) = ui.ctx().data(|d| d.get_temp::<(Option<usize>, Option<usize>, f64)>(key)).unwrap_or((cur, cur, -9.0));
+            let (prev, at) = if shown != cur { (shown, now) } else { (prev, at) };
+            ui.ctx().data_mut(|d| d.insert_temp(key, (cur, prev, at)));
+            let k = if app.s.animations { ((now - at) / 0.35).clamp(0.0, 1.0) as f32 } else { 1.0 };
+            let k = 1.0 - (1.0 - k).powi(3);
+            if k < 1.0 {
+                app.wants_fast = true;
+            }
+            let lp = ui.painter().with_clip_rect(lyric_rect.expand2(Vec2::new(0.0, 2.0)));
+            let font = theme::bold(if card { 14.0 } else { 12.5 });
+            for (text, a, dy) in [(text_of(prev), 1.0 - k, -k * 18.0), (text_of(cur), k, (1.0 - k) * 18.0)] {
+                if text.is_empty() || a <= 0.01 {
+                    continue;
+                }
+                let c = with_alpha(white, 0.92 * a);
+                let g = truncate_galley(ui, &text, font.clone(), c, text_w, &lp.layout_no_wrap(text.clone(), font.clone(), c));
+                lp.galley(lyric_rect.min + Vec2::new(0.0, dy), g, c);
             }
         }
     }
 
-    // Controls
-    let ctrl = Rect::from_min_size(Pos2::new(x - 6.0, art.bottom() - 62.0), Vec2::new(tw + 40.0, 36.0));
-    let mut c = ui.new_child(UiBuilder::new().max_rect(ctrl).layout(Layout::left_to_right(Align::Center)));
-    c.spacing_mut().item_spacing.x = 4.0;
-    if icon_button(&mut c, &pal, egui_phosphor::fill::SKIP_BACK, 17.0, false, "Previous").clicked() {
-        app.act(Action::Prev);
-    }
-    let pending = app.player.play_pending();
-    if play_button(&mut c, &pal, 36.0, app.player.shown_playing(), pending).clicked() {
-        app.act(Action::TogglePlay);
-    }
-    if icon_button(&mut c, &pal, egui_phosphor::fill::SKIP_FORWARD, 17.0, false, "Next").clicked() {
-        app.act(Action::Next);
-    }
-    if let Some(t) = &track {
-        let saved = app.store.is_saved(&t.uri);
-        let busy = app.store.saved_busy.contains(&t.uri);
-        if heart(&mut c, &pal, saved, busy, 16.0).clicked() && saved.is_some() && !busy {
-            let save = !saved.unwrap_or(false);
-            app.act(Action::SetSaved {
-                uris: vec![t.uri.clone()],
-                save,
-                label: if save { "Added to Liked Songs".into() } else { "Removed from Liked Songs".into() },
-                track: Some(Box::new(t.clone())),
-            });
-        }
-    }
-
-    // Seekable progress with times
+    // Progress with times.
     let dur = app.player.duration_ms();
     let prog = app.player.progress_ms();
-    let bar_rect = Rect::from_min_size(Pos2::new(x, art.bottom() - 18.0), Vec2::new(rect.right() - x - pad, 18.0));
+    let bar_rect = if card {
+        Rect::from_min_size(Pos2::new(text_x, lyric_rect.bottom() + 12.0), Vec2::new(text_w, 18.0))
+    } else {
+        Rect::from_min_size(Pos2::new(text_x, art.bottom() - 18.0), Vec2::new(rect.right() - text_x - pad, 18.0))
+    };
     let mut b = ui.new_child(UiBuilder::new().max_rect(bar_rect).layout(Layout::left_to_right(Align::Center)));
     b.spacing_mut().item_spacing.x = 8.0;
     let shown = app.player.seek_drag.map(|f| (f * dur as f32) as u64).unwrap_or(prog);
@@ -1079,10 +1097,78 @@ pub fn mini_player(app: &mut App, ui: &mut Ui) {
     }
     b.label(RichText::new(fmt_ms(dur)).font(theme::medium(10.5)).color(dim));
 
-    // Back to the full window
-    let exit = Rect::from_min_size(Pos2::new(rect.right() - 40.0, rect.top() + 10.0 + lift), Vec2::splat(30.0));
-    let mut e = ui.new_child(UiBuilder::new().max_rect(exit));
-    if icon_button(&mut e, &pal, icon::ARROWS_OUT_SIMPLE, 15.0, false, "Back to full player (Ctrl+M)").clicked() {
+    // Transport.
+    let row_w = 4.0 * 34.0 + 44.0;
+    let ctrl = if card {
+        Rect::from_min_size(Pos2::new(rect.center().x - row_w / 2.0, bar_rect.bottom() + 8.0), Vec2::new(row_w, 44.0))
+    } else {
+        Rect::from_min_size(Pos2::new(text_x - 6.0, art.bottom() - 62.0), Vec2::new(row_w + 20.0, 40.0))
+    };
+    let mut c = ui.new_child(UiBuilder::new().max_rect(ctrl).layout(Layout::left_to_right(Align::Center)));
+    c.spacing_mut().item_spacing.x = 4.0;
+    if let Some(t) = &track {
+        let saved = app.store.is_saved(&t.uri);
+        let busy = app.store.saved_busy.contains(&t.uri);
+        if card && heart(&mut c, &pal, saved, busy, 16.0).clicked() && saved.is_some() && !busy {
+            app.act(Action::SetSaved {
+                uris: vec![t.uri.clone()],
+                save: !saved.unwrap_or(false),
+                label: if saved != Some(true) { "Added to Liked Songs".into() } else { "Removed from Liked Songs".into() },
+                track: Some(Box::new(t.clone())),
+            });
+        }
+    }
+    if icon_button(&mut c, &pal, egui_phosphor::fill::SKIP_BACK, 17.0, false, "Previous").clicked() {
+        app.act(Action::Prev);
+    }
+    let pending = app.player.play_pending();
+    if play_button(&mut c, &pal, if card { 42.0 } else { 36.0 }, app.player.shown_playing(), pending).clicked() {
+        app.act(Action::TogglePlay);
+    }
+    if icon_button(&mut c, &pal, egui_phosphor::fill::SKIP_FORWARD, 17.0, false, "Next").clicked() {
+        app.act(Action::Next);
+    }
+    if let Some(t) = track.as_ref().filter(|_| !card) {
+        let saved = app.store.is_saved(&t.uri);
+        let busy = app.store.saved_busy.contains(&t.uri);
+        if heart(&mut c, &pal, saved, busy, 16.0).clicked() && saved.is_some() && !busy {
+            app.act(Action::SetSaved {
+                uris: vec![t.uri.clone()],
+                save: !saved.unwrap_or(false),
+                label: if saved != Some(true) { "Added to Liked Songs".into() } else { "Removed from Liked Songs".into() },
+                track: Some(Box::new(t.clone())),
+            });
+        }
+    }
+
+    // Window buttons, top right: pin, layout, back to the full window. Brighter on hover.
+    let hover = anim(ui, Id::unique("mini_hover"), ui.rect_contains_pointer(rect));
+    let tools = Rect::from_min_size(Pos2::new(rect.right() - 6.0 - 3.0 * 30.0, rect.top() + 6.0), Vec2::new(3.0 * 30.0, 28.0));
+    let mut e = ui.new_child(UiBuilder::new().max_rect(tools).layout(Layout::right_to_left(Align::Center)));
+    e.set_opacity(0.55 + 0.45 * hover);
+    e.spacing_mut().item_spacing.x = 2.0;
+    if icon_button(&mut e, &pal, icon::ARROWS_OUT_SIMPLE, 14.0, false, "Back to full player (Ctrl+M)").clicked() {
         app.act(Action::Mini(false));
+    }
+    let (glyph, tip) = if card { (icon::RECTANGLE, "Compact layout") } else { (icon::SQUARE_HALF, "Large artwork layout") };
+    if icon_button(&mut e, &pal, glyph, 14.0, false, tip).clicked() {
+        app.act(Action::MiniLayout);
+    }
+    let (glyph, tip) = if app.s.mini_pinned { (icon::PUSH_PIN, "Unpin (stop staying on top)") } else { (icon::PUSH_PIN_SLASH, "Pin on top of other windows") };
+    if icon_button(&mut e, &pal, glyph, 14.0, app.s.mini_pinned, tip).clicked() {
+        app.act(Action::MiniPin);
+    }
+
+    // Volume readout after a wheel turn.
+    let since = ui.input(|i| i.time) - ui.ctx().data(|d| d.get_temp::<f64>(Id::unique("mini_vol_at"))).unwrap_or(-9.0);
+    if since < 1.4 {
+        let a = (((1.4 - since) / 0.3).min(1.0)) as f32;
+        app.wants_anim = true;
+        let vol = app.player.volume().unwrap_or(0);
+        let text = format!("{}  {vol}%", icon::SPEAKER_HIGH);
+        let g = ui.painter().layout_no_wrap(text, theme::semibold(12.5), with_alpha(white, a));
+        let r = Rect::from_center_size(art.center(), g.size() + Vec2::new(20.0, 10.0));
+        ui.painter().rect_filled(r, 12, Color32::from_black_alpha((150.0 * a) as u8));
+        ui.painter().galley(r.min + Vec2::new(10.0, 5.0), g, white);
     }
 }

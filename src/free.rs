@@ -696,7 +696,13 @@ impl FreeLibrary {
         config_dir().join("free_library.json")
     }
     pub fn load() -> Self {
-        std::fs::read_to_string(Self::path()).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+        let mut lib: Self = std::fs::read_to_string(Self::path()).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+        // Early builds saved 30-second previews; only full songs play now, so they'd only skew the counts.
+        lib.liked.retain(|t| !t.preview);
+        for p in &mut lib.playlists {
+            p.tracks.retain(|t| !t.preview);
+        }
+        lib
     }
     pub fn save(&self) -> std::io::Result<()> {
         let path = Self::path();
