@@ -16,6 +16,8 @@ mod lyrics;
 mod net;
 mod player;
 mod startup;
+mod system_media;
+mod taskbar;
 mod theme;
 mod ui;
 mod webplayer;

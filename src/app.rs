@@ -318,6 +318,9 @@ pub struct App {
     pub stats_range: usize,
     pub stats_cache: Option<((i64, i64), usize, crate::history::Summary)>,
     pub rewind: Option<crate::ui::stats::RewindView>,
+    /// Windows' own media controls (volume popup, lock screen).
+    system_media: Option<crate::system_media::SystemMedia>,
+    taskbar: Option<crate::taskbar::Taskbar>,
     /// The yt-dlp the YouTube bridge uses, when it's on and found.
     pub ytdlp_found: Option<std::path::PathBuf>,
     web_started: Instant,
@@ -434,6 +437,8 @@ impl App {
             stats_range: 2,
             stats_cache: None,
             rewind: None,
+            system_media: None,
+            taskbar: None,
             web_started: Instant::now(),
             web_token: None,
             #[cfg(windows)]
@@ -483,6 +488,8 @@ impl App {
             }
         app.setup_hotkeys(&cc.egui_ctx);
         app.apply_youtube_bridge();
+        app.system_media = crate::system_media::SystemMedia::new(cc, &cc.egui_ctx);
+        app.taskbar = crate::taskbar::Taskbar::new(cc, &cc.egui_ctx);
         app
     }
 
@@ -546,6 +553,44 @@ impl App {
         self.fwd.clear();
         self.onboarding_step = 2;
         self.auth_error = reason;
+    }
+
+    /// Keep Windows' media controls in step, and act on their buttons.
+    fn tick_system_media(&mut self) {
+        if let Some(tb) = self.taskbar.as_mut() {
+            tb.update(self.player.shown_playing());
+            for b in tb.clicks() {
+                use crate::taskbar::Button;
+                self.actions.push(match b {
+                    Button::Previous => Action::Prev,
+                    Button::PlayPause => Action::TogglePlay,
+                    Button::Next => Action::Next,
+                });
+            }
+        }
+        let Some(sm) = self.system_media.as_mut() else { return };
+        let now = self.player.item().map(|t| crate::system_media::NowPlaying {
+            title: t.name.clone(),
+            artist: t.artist_line(),
+            album: t.album.as_ref().map(|a| a.name.clone()).unwrap_or_default(),
+            // Windows reads the cover from Rustify's artwork cache (already downloaded for the UI).
+            cover_file: t.image(300).map(net::art_path).filter(|p| p.exists()),
+            duration_ms: t.duration_ms,
+        });
+        sm.update(now.as_ref(), self.player.shown_playing(), self.player.progress_ms());
+        for c in sm.commands() {
+            use crate::system_media::MediaCommand as M;
+            let playing = self.player.shown_playing();
+            match c {
+                M::Play if !playing => self.actions.push(Action::TogglePlay),
+                M::Pause if playing => self.actions.push(Action::TogglePlay),
+                M::Toggle => self.actions.push(Action::TogglePlay),
+                M::Next => self.actions.push(Action::Next),
+                M::Previous => self.actions.push(Action::Prev),
+                M::SeekTo(ms) => self.actions.push(Action::SeekTo(ms)),
+                _ => {}
+            }
+        }
     }
 
     /// Count listening time for the current item; a finished item becomes a play in the history.
@@ -1168,6 +1213,7 @@ impl App {
             }
 
         self.track_listening();
+        self.tick_system_media();
         if self.free_mode() {
             self.tick_free(ctx);
         } else if let Some(sp) = self.sp.clone() {

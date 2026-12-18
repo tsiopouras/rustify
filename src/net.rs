@@ -257,7 +257,7 @@ impl Shield {
 // ---------------------------------------------------------------------------------------------
 // Artwork: disk cache + egui BytesLoader backed by a small LIFO worker pool.
 
-fn art_path(url: &str) -> std::path::PathBuf {
+pub fn art_path(url: &str) -> std::path::PathBuf {
     use sha2::{Digest, Sha256};
     let hash = Sha256::digest(url.as_bytes());
     let name: String = hash.iter().take(16).map(|b| format!("{b:02x}")).collect();
