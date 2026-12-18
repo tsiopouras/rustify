@@ -10,6 +10,7 @@ mod config;
 mod data;
 mod discord;
 mod free;
+mod history;
 mod local;
 mod lyrics;
 mod net;

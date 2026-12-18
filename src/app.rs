@@ -29,6 +29,7 @@ pub enum Route {
     Artist(String),
     Show(String),
     Top,
+    Stats,
     Shield,
     Settings,
     About,
@@ -308,6 +309,15 @@ pub struct App {
     trim_images: bool,
     /// In-app Spotify playback (Web Playback SDK in a hidden WebView2).
     pub web_state: crate::webplayer::WebState,
+    /// Listening history (this PC only), for Stats and Rustify Rewind.
+    pub history: crate::history::History,
+    /// The play being listened to now: what it is, and when time was last added.
+    listening: Option<(crate::history::Play, Instant)>,
+    history_sync: Option<Promise<ApiResult<crate::api::Page<crate::api::PlayHistory>>>>,
+    history_synced_at: Option<Instant>,
+    pub stats_range: usize,
+    pub stats_cache: Option<((i64, i64), usize, crate::history::Summary)>,
+    pub rewind: Option<crate::ui::stats::RewindView>,
     /// The yt-dlp the YouTube bridge uses, when it's on and found.
     pub ytdlp_found: Option<std::path::PathBuf>,
     web_started: Instant,
@@ -417,6 +427,13 @@ impl App {
             trim_images: false,
             web_state: crate::webplayer::WebState::Off,
             ytdlp_found: None,
+            history: crate::history::History::load(),
+            listening: None,
+            history_sync: None,
+            history_synced_at: None,
+            stats_range: 2,
+            stats_cache: None,
+            rewind: None,
             web_started: Instant::now(),
             web_token: None,
             #[cfg(windows)]
@@ -529,6 +546,119 @@ impl App {
         self.fwd.clear();
         self.onboarding_step = 2;
         self.auth_error = reason;
+    }
+
+    /// Count listening time for the current item; a finished item becomes a play in the history.
+    fn track_listening(&mut self) {
+        let uri = self.player.current_uri().to_string();
+        if self.listening.as_ref().is_some_and(|(p, _)| p.uri != uri) {
+            self.finish_listening();
+        }
+        let playing = self.player.is_playing();
+        if self.listening.is_none() && playing && !uri.is_empty() {
+            if let Some(t) = self.player.item() {
+                let source = match uri.split(':').next().unwrap_or("") {
+                    "spotify" => "spotify",
+                    "audius" => "audius",
+                    "youtube" => "youtube",
+                    "file" => "local",
+                    other => other,
+                };
+                let play = crate::history::Play {
+                    ts: chrono::Utc::now().timestamp(),
+                    ms: 0,
+                    uri: uri.clone(),
+                    title: t.name.clone(),
+                    artist: t.artists.first().map(|a| a.name.clone()).unwrap_or_default(),
+                    album: if t.is_episode() { t.show.as_ref().map(|s| s.name.clone()).unwrap_or_default() } else { t.album.as_ref().map(|a| a.name.clone()).unwrap_or_default() },
+                    image: t.image(300).map(str::to_owned),
+                    source: source.into(),
+                    podcast: t.is_episode(),
+                };
+                self.listening = Some((play, Instant::now()));
+            }
+        }
+        if let Some((play, last)) = self.listening.as_mut() {
+            // Gaps (a sleeping PC) never count as listening.
+            if playing {
+                play.ms += last.elapsed().min(Duration::from_secs(5)).as_millis() as u64;
+            }
+            *last = Instant::now();
+        }
+    }
+
+    fn finish_listening(&mut self) {
+        if let Some((play, _)) = self.listening.take() {
+            self.history.add(play);
+        }
+    }
+
+    /// Open the Rewind story for `year`.
+    pub fn open_rewind(&mut self, year: i32) {
+        self.finish_listening();
+        let (from, to) = crate::history::year_bounds(year);
+        let summary = crate::history::summarize(&self.history.plays, self.history.in_range(from, to));
+        // Spotify mode adds genres and Spotify's own six-month top lists, when they've loaded.
+        let medium = crate::api::TimeRange::Medium;
+        let artists: Vec<crate::api::Artist> = self.store.top_artists.get(&medium).and_then(|p| p.ready()).and_then(|r| r.as_ref().ok()).map(|p| p.items.clone()).unwrap_or_default();
+        let tracks: Vec<crate::api::Track> = self.store.top_tracks.get(&medium).and_then(|p| p.ready()).and_then(|r| r.as_ref().ok()).map(|p| p.items.clone()).unwrap_or_default();
+        let mut genres: Vec<(String, usize)> = Vec::new();
+        for (rank, a) in artists.iter().enumerate() {
+            for g in &a.genres {
+                let w = artists.len() - rank;
+                match genres.iter_mut().find(|(n, _)| n == g) {
+                    Some(e) => e.1 += w,
+                    None => genres.push((g.clone(), w)),
+                }
+            }
+        }
+        genres.sort_by(|a, b| b.1.cmp(&a.1));
+        let spotify = (!self.free_mode()).then(|| (artists.iter().map(|a| a.name.clone()).collect(), tracks.iter().map(|t| format!("{} · {}", t.name, t.artist_line())).collect()));
+        let slides = crate::ui::stats::build_slides(&summary, genres.into_iter().map(|(g, _)| g).collect(), spotify);
+        self.rewind = Some(crate::ui::stats::RewindView { year, summary, slides, index: 0, shown_at: -1.0, paused: false, saving: None });
+        if self.s.rewind_seen < year {
+            self.s.rewind_seen = year;
+            self.dirty = true;
+        }
+    }
+
+    /// Spotify mode: add plays from other devices (Spotify's recently-played list) every 20 min.
+    fn sync_spotify_history(&mut self, ctx: &egui::Context, sp: &Arc<Spotify>) {
+        if let Some(Some(r)) = self.history_sync.as_ref().map(|p| p.ready()) {
+            if let Ok(page) = r {
+                let mut added = Vec::new();
+                for h in &page.items {
+                    let Ok(at) = chrono::DateTime::parse_from_rfc3339(&h.played_at) else { continue };
+                    let t = &h.track;
+                    // Spotify's time is when the song ended.
+                    let ended = at.timestamp();
+                    if t.uri.is_empty() || self.history.knows(&t.uri, ended) {
+                        continue;
+                    }
+                    added.push(crate::history::Play {
+                        ts: ended - (t.duration_ms / 1000) as i64,
+                        ms: t.duration_ms,
+                        uri: t.uri.clone(),
+                        title: t.name.clone(),
+                        artist: t.artists.first().map(|a| a.name.clone()).unwrap_or_default(),
+                        album: t.album.as_ref().map(|a| a.name.clone()).unwrap_or_default(),
+                        image: t.image(300).map(str::to_owned),
+                        source: "spotify-other".into(),
+                        podcast: t.is_episode(),
+                    });
+                }
+                for p in added {
+                    self.history.add(p);
+                }
+            }
+            self.history_sync = None;
+            self.history_synced_at = Some(Instant::now());
+        }
+        let due = self.history_synced_at.is_none_or(|t| t.elapsed() > Duration::from_secs(20 * 60));
+        if due && self.history_sync.is_none() && self.player.has_polled {
+            let sp = sp.clone();
+            self.history_sync = Some(spawn(ctx, move || sp.recently_played()));
+        }
     }
 
     /// Point Free mode at yt-dlp (or nowhere) after the YouTube bridge settings change.
@@ -1037,6 +1167,7 @@ impl App {
                 self.sign_in = None;
             }
 
+        self.track_listening();
         if self.free_mode() {
             self.tick_free(ctx);
         } else if let Some(sp) = self.sp.clone() {
@@ -1304,6 +1435,19 @@ impl App {
     /// Spotify-mode bookkeeping. Returns false when the session ended.
     fn tick_spotify(&mut self, ctx: &egui::Context, sp: &Arc<Spotify>) -> bool {
         let sp = sp.clone();
+        self.sync_spotify_history(ctx, &sp);
+        // Rewind season: have Spotify's six-month top lists ready for its last slides.
+        if crate::history::rewind_available(chrono::Local::now().date_naive()).is_some() {
+            let r = crate::api::TimeRange::Medium;
+            self.store.top_artists.entry(r).or_insert_with(|| {
+                let s = sp.clone();
+                spawn(ctx, move || s.top_artists(r))
+            });
+            self.store.top_tracks.entry(r).or_insert_with(|| {
+                let s = sp.clone();
+                spawn(ctx, move || s.top_tracks(r))
+            });
+        }
         // Started with Windows: carry on with the last song, on this PC.
         // (Wait for the in-app player first, so the song resumes there rather than in the Spotify app.)
         let web_starting = self.web_state == crate::webplayer::WebState::Starting && self.web_started.elapsed() < Duration::from_secs(25);
@@ -1622,7 +1766,8 @@ impl App {
                     self.actions.push(a.clone());
                 }
         }
-        if self.sp.is_none() {
+        // The Rewind story uses Space, the arrows and Esc itself.
+        if self.sp.is_none() || self.rewind.is_some() {
             return;
         }
         let typing = ctx.egui_wants_keyboard_input();
@@ -1936,6 +2081,7 @@ impl eframe::App for App {
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.finish_listening();
         if let Some(si) = &self.sign_in {
             si.cancel.store(true, Ordering::Relaxed);
         }

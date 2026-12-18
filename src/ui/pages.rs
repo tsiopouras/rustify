@@ -77,6 +77,7 @@ pub fn home(app: &mut App, ui: &mut Ui) {
     let hello = if name.is_empty() { greeting().to_string() } else { format!("{}, {name}", greeting()) };
     ui.label(RichText::new(hello).font(theme::black(32.0)).color(pal.text));
     ui.add_space(14.0);
+    super::stats::rewind_banner(app, ui, false);
     now_playing_hero(app, ui);
 
     // Quick-access tiles: Liked Songs + places you've been listening.

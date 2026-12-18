@@ -283,6 +283,8 @@ pub struct Settings {
     pub youtube_bridge: bool,
     /// Where yt-dlp is; empty = next to Rustify.exe or on PATH.
     pub ytdlp_path: String,
+    /// The latest year whose Rustify Rewind has been opened (hides the Home banner).
+    pub rewind_seen: i32,
 }
 
 impl Default for Settings {
@@ -325,6 +327,7 @@ impl Default for Settings {
             in_app_playback: true,
             youtube_bridge: false,
             ytdlp_path: String::new(),
+            rewind_seen: 0,
         }
     }
 }

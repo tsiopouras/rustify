@@ -39,6 +39,7 @@ pub fn home(app: &mut App, ui: &mut Ui) {
     ui.add_space(10.0);
     mode_banner(app, ui);
     ui.add_space(12.0);
+    super::stats::rewind_banner(app, ui, false);
     ui.horizontal(|ui| {
         if pill(ui, &pal, &format!("{}  Import a playlist", icon::DOWNLOAD_SIMPLE), true).clicked() {
             app.act(Action::OpenModal(Modal::import));

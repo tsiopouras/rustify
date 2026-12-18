@@ -724,6 +724,7 @@ fn palette(app: &mut App, ui: &mut Ui, query: &mut String, selected: &mut usize)
         Entry { glyph: icon::BOOKS, label: "Your Library".into(), hint: "Page", action: Action::Nav(Route::Library) },
         Entry { glyph: icon::HEART, label: "Liked Songs".into(), hint: "Playlist", action: Action::Nav(Route::Liked) },
         Entry { glyph: icon::CHART_BAR, label: "Your Top".into(), hint: "Page", action: Action::Nav(Route::Top) },
+        Entry { glyph: icon::CHART_LINE_UP, label: "Stats".into(), hint: "Page", action: Action::Nav(Route::Stats) },
         Entry { glyph: icon::SHIELD_CHECK, label: "Shield".into(), hint: "Page", action: Action::Nav(Route::Shield) },
         Entry { glyph: icon::GEAR, label: "Settings".into(), hint: "Page", action: Action::Nav(Route::Settings) },
         Entry { glyph: icon::INFO, label: "About Rustify".into(), hint: "Page", action: Action::Nav(Route::About) },

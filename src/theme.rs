@@ -313,6 +313,35 @@ pub fn gradient_rounded(ctx: &egui::Context, painter: &Painter, rect: Rect, radi
 }
 
 /// A soft radial glow: `color` at the centre fading smoothly to transparent at `radius`.
+/// A rounded rectangle whose colour varies across it (`color_at` per point), with real rounded
+/// corners: nothing to mask, so it sits cleanly on any background.
+pub fn gradient_round_rect(painter: &Painter, rect: Rect, radius: f32, color_at: impl Fn(Pos2) -> Color32) {
+    let r = radius.min(rect.width() / 2.0).min(rect.height() / 2.0);
+    let mut pts = Vec::new();
+    for (c, start) in [
+        (rect.right_bottom() - Vec2::splat(r), 0.0f32),
+        (rect.left_bottom() + Vec2::new(r, -r), 0.25),
+        (rect.left_top() + Vec2::splat(r), 0.5),
+        (rect.right_top() + Vec2::new(-r, r), 0.75),
+    ] {
+        for i in 0..=8 {
+            let a = (start + i as f32 / 32.0) * std::f32::consts::TAU;
+            pts.push(c + Vec2::angled(a) * r);
+        }
+    }
+    let mut mesh = Mesh::default();
+    let center = rect.center();
+    mesh.vertices.push(Vertex { pos: center, uv: egui::epaint::WHITE_UV, color: color_at(center) });
+    for p in &pts {
+        mesh.vertices.push(Vertex { pos: *p, uv: egui::epaint::WHITE_UV, color: color_at(*p) });
+    }
+    let n = pts.len() as u32;
+    for i in 0..n {
+        mesh.indices.extend_from_slice(&[0, 1 + i, 1 + (i + 1) % n]);
+    }
+    painter.add(egui::Shape::mesh(mesh));
+}
+
 pub fn radial_blob(painter: &Painter, center: Pos2, radius: f32, color: Color32) {
     let segments = 72;
     let rings = [0.0f32, 0.25, 0.5, 0.75, 1.0];

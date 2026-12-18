@@ -6,5 +6,6 @@ pub mod onboarding;
 pub mod pages;
 pub mod settings;
 pub mod shell;
+pub mod stats;
 pub mod titlebar;
 pub mod widgets;

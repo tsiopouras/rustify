@@ -80,6 +80,7 @@ pub fn main_layout(app: &mut App, ui: &mut Ui) {
         });
 
     nowplaying::overlay(app, ui);
+    super::stats::rewind_overlay(app, ui.ctx());
     modals::show(app, ui.ctx());
 }
 
@@ -112,6 +113,7 @@ fn page(app: &mut App, ui: &mut Ui) {
                     Route::Search => pages::search(app, ui),
                     Route::Library => pages::library(app, ui),
                     Route::Top => pages::top(app, ui),
+                    Route::Stats => super::stats::stats(app, ui),
                     Route::Liked => super::collection::liked(app, ui),
                     Route::Playlist(id) => super::collection::playlist(app, ui, &id),
                     Route::Album(id) => super::collection::album(app, ui, &id),
@@ -128,10 +130,11 @@ fn page(app: &mut App, ui: &mut Ui) {
 // ---------------------------------------------------------------------------------------------
 // Sidebar
 
-const NAV: [(&str, &str, fn() -> Route); 5] = [
+const NAV: [(&str, &str, fn() -> Route); 6] = [
     (icon::HOUSE, "Home", || Route::Home),
     (icon::MAGNIFYING_GLASS, "Search", || Route::Search),
     (icon::CHART_BAR, "Your Top", || Route::Top),
+    (icon::CHART_LINE_UP, "Stats", || Route::Stats),
     (icon::SHIELD_CHECK, "Shield", || Route::Shield),
     (icon::GEAR, "Settings", || Route::Settings),
 ];
