@@ -292,6 +292,7 @@ pub struct Settings {
     pub lastfm_secret: String,
     pub lastfm_session: String,
     pub lastfm_user: String,
+    pub smart_playlists: Vec<crate::smart::SmartPlaylist>,
 }
 
 impl Default for Settings {
@@ -341,6 +342,7 @@ impl Default for Settings {
             lastfm_secret: String::new(),
             lastfm_session: String::new(),
             lastfm_user: String::new(),
+            smart_playlists: Vec::new(),
         }
     }
 }

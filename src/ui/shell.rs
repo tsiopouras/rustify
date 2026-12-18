@@ -108,12 +108,13 @@ fn page(app: &mut App, ui: &mut Ui) {
                     Route::Library if free => super::freeui::library(app, ui),
                     Route::Liked if free => super::freeui::collection(app, ui, None),
                     Route::Playlist(id) if id.starts_with("local:") => super::freeui::collection(app, ui, Some(&id["local:".len()..])),
+                    Route::Smart(id) => super::smart::page(app, ui, &id),
+                    Route::Stats => super::stats::stats(app, ui),
                     Route::Top | Route::Album(_) | Route::Artist(_) | Route::Show(_) | Route::Playlist(_) if free => super::freeui::home(app, ui),
                     Route::Home => pages::home(app, ui),
                     Route::Search => pages::search(app, ui),
                     Route::Library => pages::library(app, ui),
                     Route::Top => pages::top(app, ui),
-                    Route::Stats => super::stats::stats(app, ui),
                     Route::Liked => super::collection::liked(app, ui),
                     Route::Playlist(id) => super::collection::playlist(app, ui, &id),
                     Route::Album(id) => super::collection::album(app, ui, &id),
@@ -355,6 +356,23 @@ pub fn sort_entries(app: &App, entries: &mut Vec<LibEntry>, sort: LibrarySort) {
     entries.sort_by_key(|e| pinned.iter().position(|p| *p == e.uri).unwrap_or(usize::MAX));
 }
 
+/// Smart playlists in the sidebar, plus a way to make one.
+fn smart_rows(app: &mut App, ui: &mut Ui) {
+    let list: Vec<(String, String)> = app.s.smart_playlists.iter().map(|s| (s.id.clone(), s.name.clone())).collect();
+    for (id, name) in list {
+        let route = Route::Smart(id);
+        let r = lib_row(app, ui, None, &name, &format!("{} Smart playlist", icon::MAGIC_WAND), false, app.route == route, false, false);
+        if r.clicked() {
+            app.act(Action::Nav(route));
+        }
+    }
+    let pal = app.pal;
+    if link_label(ui, &pal, &format!("{}  New smart playlist", icon::MAGIC_WAND), theme::semibold(12.5), pal.text_dim).clicked() {
+        app.modal = Some(Modal::Smart { draft: crate::smart::SmartPlaylist::default(), new: true });
+    }
+    ui.add_space(6.0);
+}
+
 fn sidebar_library(app: &mut App, ui: &mut Ui) {
     let pal = app.pal;
     if app.free_mode() {
@@ -365,6 +383,7 @@ fn sidebar_library(app: &mut App, ui: &mut Ui) {
         }
         let lists: Vec<(String, String, usize, Option<String>)> =
             app.free_lib.playlists.iter().map(|p| (p.id.clone(), p.name.clone(), p.tracks.len(), p.image().map(str::to_owned))).collect();
+        smart_rows(app, ui);
         for (id, name, n, img) in lists {
             let route = Route::Playlist(format!("local:{id}"));
             let playing = app.player.context_uri() == format!("local:playlist:{id}");
@@ -388,6 +407,7 @@ fn sidebar_library(app: &mut App, ui: &mut Ui) {
         if resp.clicked() {
             app.act(Action::Nav(Route::Liked));
         }
+        smart_rows(app, ui);
     }
     let (mut entries, loading, error) = library_entries(app, tab);
     sort_entries(app, &mut entries, app.s.library_sort);

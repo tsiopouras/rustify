@@ -30,6 +30,7 @@ pub enum Route {
     Show(String),
     Top,
     Stats,
+    Smart(String),
     Shield,
     Settings,
     About,
@@ -110,6 +111,7 @@ pub enum Modal {
     Shortcuts,
     Import { text: String, job: Option<ImportJob>, source: Option<ImportSource>, name: Option<String> },
     PremiumPrompt,
+    Smart { draft: crate::smart::SmartPlaylist, new: bool },
 }
 
 impl Modal {
@@ -245,6 +247,8 @@ pub enum Action {
     MiniLayout,
     /// Mini player: keep above other windows, or not.
     MiniPin,
+    /// A queue of songs like this one, from the same and related artists.
+    StartRadio(Box<Track>),
     /// Run Spotify sign-in again (e.g. to grant a new permission), staying signed in meanwhile.
     Reconnect,
     Fullscreen,
@@ -319,6 +323,8 @@ pub struct App {
     pub lb_check: Option<Promise<Result<String, String>>>,
     pub lfm_step: Option<(bool, Promise<Result<(String, String), String>>)>,
     pub lfm_token: Option<String>,
+    /// Song radio being put together: (seed title, uris, free tracks to register).
+    radio_job: Option<Promise<Result<(String, Vec<String>, Vec<FreeTrack>), String>>>,
     history_sync: Option<Promise<ApiResult<crate::api::Page<crate::api::PlayHistory>>>>,
     history_synced_at: Option<Instant>,
     pub stats_range: usize,
@@ -443,6 +449,7 @@ impl App {
             lb_check: None,
             lfm_step: None,
             lfm_token: None,
+            radio_job: None,
             history_sync: None,
             history_synced_at: None,
             stats_range: 2,
@@ -564,6 +571,71 @@ impl App {
         self.fwd.clear();
         self.onboarding_step = 2;
         self.auth_error = reason;
+    }
+
+    /// Build a radio queue in the background: the seed's artist, artists you play alongside
+    /// them, and (Spotify) your liked songs by those artists, interleaved.
+    fn start_radio(&mut self, ctx: &egui::Context, seed: Track) {
+        let artist = seed.artists.first().map(|a| a.name.clone()).unwrap_or_default();
+        if artist.is_empty() {
+            self.toast("This song has no artist to build a radio from.", ToastKind::Info);
+            return;
+        }
+        let mut artists = vec![artist.clone()];
+        artists.extend(crate::smart::co_listened(&self.history.plays, &artist, 3));
+        let (title, seed_uri) = (seed.name.clone(), seed.uri.clone());
+        self.toast(format!("Starting radio from “{title}”…"), ToastKind::Info);
+        if self.free_mode() {
+            let shield = self.shield.clone();
+            self.radio_job = Some(spawn(ctx, move || {
+                let mut lists = Vec::new();
+                for a in &artists {
+                    lists.push(crate::free::search(&shield, a).unwrap_or_default());
+                }
+                let tracks = crate::smart::interleave(lists, |t| t.uri(), &seed_uri, 50);
+                if tracks.is_empty() {
+                    return Err("Couldn't find songs for this radio.".into());
+                }
+                let uris = std::iter::once(seed_uri.clone()).chain(tracks.iter().map(|t| t.uri())).collect();
+                Ok((title, uris, tracks))
+            }));
+            return;
+        }
+        let Some(sp) = self.sp.clone() else { return };
+        let keys: Vec<String> = artists.iter().map(|a| a.to_lowercase()).collect();
+        let liked: Vec<String> = crate::ui::smart::pool(self, crate::smart::Pool::Liked)
+            .into_iter()
+            .filter(|c| keys.iter().any(|k| c.artist.to_lowercase().contains(k)))
+            .map(|c| c.uri)
+            .collect();
+        self.radio_job = Some(spawn(ctx, move || {
+            let mut lists: Vec<Vec<String>> = Vec::new();
+            for a in &artists {
+                let q = format!("artist:\"{a}\"");
+                let found = sp.search(&q, "track").map_err(|e| e.to_string())?;
+                lists.push(found.tracks.map(|p| p.items.into_iter().filter(|t| t.is_playable.unwrap_or(true)).map(|t| t.uri).collect()).unwrap_or_default());
+            }
+            lists.push(liked);
+            let uris: Vec<String> = std::iter::once(seed_uri.clone()).chain(crate::smart::interleave(lists, |u| u.clone(), &seed_uri, 50)).collect();
+            if uris.len() < 2 {
+                return Err("Couldn't find songs for this radio.".into());
+            }
+            Ok((title, uris, Vec::new()))
+        }));
+    }
+
+    fn tick_radio(&mut self) {
+        let Some(r) = self.radio_job.as_ref().and_then(|p| p.ready()).cloned() else { return };
+        self.radio_job = None;
+        match r {
+            Ok((title, uris, free)) => {
+                self.register_free(&free);
+                let n = uris.len();
+                self.actions.push(Action::Play(PlayRequest { uris, ..Default::default() }));
+                self.toast(format!("Radio: {n} songs like “{title}”"), ToastKind::Success);
+            }
+            Err(e) => self.toast(e, ToastKind::Error),
+        }
     }
 
     pub fn scrobble_accounts(&self) -> crate::scrobble::Accounts {
@@ -1166,6 +1238,7 @@ impl App {
                     self.toast("Approve Rustify in your browser to finish reconnecting.", ToastKind::Info);
                 }
             }
+            Action::StartRadio(seed) => self.start_radio(ctx, *seed),
             Action::MiniPin => {
                 self.s.mini_pinned = !self.s.mini_pinned;
                 self.dirty = true;
@@ -1281,6 +1354,7 @@ impl App {
         self.track_listening();
         self.tick_system_media();
         self.tick_scrobbling();
+        self.tick_radio();
         if self.free_mode() {
             self.tick_free(ctx);
         } else if let Some(sp) = self.sp.clone() {

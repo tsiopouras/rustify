@@ -277,6 +277,10 @@ pub fn track_menu(app: &mut App, ui: &mut Ui, t: &Track, ctx: Option<&ListCtx>) 
         app.act(Action::AddToQueue(t.uri.clone(), t.name.clone()));
         ui.close();
     }
+    if !t.is_episode() && menu_item(ui, icon::RADIO, "Start radio").clicked() {
+        app.act(Action::StartRadio(Box::new(t.clone())));
+        ui.close();
+    }
     ui.separator();
     let saved = app.store.is_saved(&t.uri).unwrap_or(false);
     if !t.is_local {

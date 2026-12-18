@@ -21,7 +21,7 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
         .frame(Frame::new().fill(pal.elevated).corner_radius(14).inner_margin(Margin::same(24)).stroke(egui::Stroke::new(1.0, pal.border)))
         .show(ctx, |ui| {
             ui.set_width(match modal {
-                Modal::Palette { .. } | Modal::Import { .. } => 560.0,
+                Modal::Palette { .. } | Modal::Import { .. } | Modal::Smart { .. } => 560.0,
                 Modal::Shortcuts => 520.0,
                 _ => 440.0,
             });
@@ -312,7 +312,7 @@ fn body(app: &mut App, ui: &mut Ui, modal: &mut Modal) -> bool {
             !cancel
         }
         Modal::Palette { query, selected } => palette(app, ui, query, selected),
-        Modal::Import { .. } | Modal::PremiumPrompt => false,
+        Modal::Import { .. } | Modal::PremiumPrompt | Modal::Smart { .. } => false,
     }
 }
 
@@ -343,6 +343,7 @@ fn shared_body(app: &mut App, ui: &mut Ui, modal: &mut Modal) -> Option<bool> {
             Some(keep)
         }
         Modal::Import { text, job, source, name } => Some(import_dialog(app, ui, text, job, source, name)),
+        Modal::Smart { draft, new } => Some(super::smart::editor(app, ui, draft, *new)),
         _ => None,
     }
 }
