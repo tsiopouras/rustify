@@ -266,8 +266,13 @@ impl LocalPlayer {
                         Ok(dec) => {
                             let ch = dec.channels().get();
                             let khz = dec.sample_rate().get() as f32 / 1000.0;
-                            let codec = if self.current.as_ref().is_some_and(|t| t.source == free::Source::YouTube) { "AAC" } else { "MP3" };
-                            self.format = Some(format!("{codec} · {khz:.1} kHz · {}", if ch >= 2 { "stereo" } else { "mono" }));
+                            let (codec, lossless) = match self.current.as_ref() {
+                                Some(t) if t.source == free::Source::Local => (crate::localfiles::codec(&t.id), crate::localfiles::is_lossless(&t.id)),
+                                Some(t) if t.source == free::Source::YouTube => ("AAC".into(), false),
+                                _ => ("MP3".into(), false),
+                            };
+                            let tail = if lossless { " · lossless" } else { "" };
+                            self.format = Some(format!("{codec} · {khz:.1} kHz · {}{tail}", if ch >= 2 { "stereo" } else { "mono" }));
                             self.set_volume(self.volume);
                             if let Some(pl) = &self.player {
                                 pl.append(dec);

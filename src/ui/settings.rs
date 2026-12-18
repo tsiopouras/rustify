@@ -111,6 +111,69 @@ pub fn settings(app: &mut App, ui: &mut Ui) {
                 app.act(Action::OpenModal(Modal::import));
             }
         });
+        // Your own music files (Free mode).
+        let folders = app.s.music_folders.clone();
+        let status = if app.local_scan.is_some() { "Scanning…".to_string() } else if folders.is_empty() { "No folders yet.".into() } else { format!("{} found.", songs(app.local_files.len())) };
+        row(ui, &pal, "Your music files", &format!("Free mode plays songs from these folders, including lossless FLAC, WAV and ALAC. {status}"), |ui| {
+            if !folders.is_empty() && pill(ui, &pal, "Rescan", false).clicked() {
+                let ctx = ui.ctx().clone();
+                app.rescan_local(&ctx);
+            }
+            #[cfg(windows)]
+            if pill(ui, &pal, &format!("{}  Add folder…", icon::FOLDER_OPEN), false).clicked()
+                && let Some(dir) = rfd::FileDialog::new().pick_folder()
+            {
+                app.s.music_folders.push(dir.to_string_lossy().to_string());
+                app.dirty = true;
+                let ctx = ui.ctx().clone();
+                app.rescan_local(&ctx);
+            }
+        });
+        #[cfg(not(windows))]
+        {
+            let buf_id = egui::Id::unique("music_folder_edit");
+            let mut path = ui.ctx().data(|d| d.get_temp::<String>(buf_id)).unwrap_or_default();
+            ui.horizontal(|ui| {
+                ui.add(egui::TextEdit::singleline(&mut path).hint_text("/path/to/music").desired_width(300.0));
+                if pill(ui, &pal, "Add folder", false).clicked() && std::path::Path::new(path.trim()).is_dir() {
+                    app.s.music_folders.push(path.trim().to_string());
+                    app.dirty = true;
+                    path.clear();
+                    let ctx = ui.ctx().clone();
+                    app.rescan_local(&ctx);
+                }
+            });
+            ui.ctx().data_mut(|d| d.insert_temp(buf_id, path));
+        }
+        for f in folders {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(format!("{}  {f}", icon::FOLDER_OPEN)).color(pal.text_dim));
+                if link_label(ui, &pal, "Remove", theme::semibold(12.0), pal.text_dim).clicked() {
+                    app.s.music_folders.retain(|x| *x != f);
+                    app.dirty = true;
+                    let ctx = ui.ctx().clone();
+                    app.rescan_local(&ctx);
+                }
+            });
+        }
+        // Offline copies.
+        // Counting files touches the disk: refresh at most every few seconds, not every frame.
+        let usage_id = egui::Id::unique("offline_usage");
+        let now = ui.input(|i| i.time);
+        let (n, bytes) = match ui.ctx().data(|d| d.get_temp::<(f64, usize, u64)>(usage_id)) {
+            Some((at, n, b)) if now - at < 4.0 => (n, b),
+            _ => {
+                let (n, b) = crate::free::offline_usage();
+                ui.ctx().data_mut(|d| d.insert_temp(usage_id, (now, n, b)));
+                (n, b)
+            }
+        };
+        row(ui, &pal, "Offline songs", &format!("Songs saved for listening without internet: {} ({:.0} MB). Save a song from its menu, or a whole playlist from its page.", songs(n), bytes as f64 / 1_048_576.0), |ui| {
+            if n > 0 && pill(ui, &pal, "Remove all", false).clicked() {
+                let _ = std::fs::remove_dir_all(crate::free::offline_dir());
+                app.toast("Offline songs removed", ToastKind::Success);
+            }
+        });
         // YouTube bridge (Free mode, personal use, the user's own yt-dlp).
         let mut on = app.s.youtube_bridge;
         let status = match (&app.ytdlp_found, app.s.youtube_bridge) {

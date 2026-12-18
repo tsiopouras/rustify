@@ -12,6 +12,7 @@ mod discord;
 mod free;
 mod history;
 mod local;
+mod localfiles;
 mod lyrics;
 mod net;
 mod player;

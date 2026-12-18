@@ -281,6 +281,20 @@ pub fn track_menu(app: &mut App, ui: &mut Ui, t: &Track, ctx: Option<&ListCtx>) 
         app.act(Action::StartRadio(Box::new(t.clone())));
         ui.close();
     }
+    // Free mode: keep a streamed song for offline listening.
+    if let Some(ft) = app.free_tracks.get(&t.uri).filter(|f| f.source != crate::free::Source::Local && !f.preview).cloned() {
+        if crate::free::is_offline(&ft) {
+            if menu_item(ui, icon::TRASH, "Remove offline copy").clicked() {
+                crate::free::remove_offline(&ft);
+                app.toast("Offline copy removed", ToastKind::Success);
+                ui.close();
+            }
+        } else if menu_item(ui, icon::CLOUD_ARROW_DOWN, "Save for offline").clicked() {
+            let ctx = ui.ctx().clone();
+            app.save_offline(&ctx, vec![ft]);
+            ui.close();
+        }
+    }
     ui.separator();
     let saved = app.store.is_saved(&t.uri).unwrap_or(false);
     if !t.is_local {

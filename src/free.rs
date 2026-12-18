@@ -40,6 +40,8 @@ pub enum Source {
     Deezer,
     /// Through the YouTube bridge (the user's own yt-dlp).
     YouTube,
+    /// A music file on this PC (`id` is its path).
+    Local,
 }
 
 impl Source {
@@ -48,6 +50,7 @@ impl Source {
             Source::Audius => "Audius",
             Source::Deezer => "Deezer",
             Source::YouTube => "YouTube",
+            Source::Local => "Your files",
         }
     }
 }
@@ -81,6 +84,7 @@ impl FreeTrack {
             Source::Audius => format!("audius:track:{}", self.id),
             Source::Deezer => format!("deezer:track:{}", self.id),
             Source::YouTube => format!("youtube:track:{}", self.id),
+            Source::Local => format!("file:track:{}", urlencoding::encode(&self.id)),
         }
     }
 
@@ -255,12 +259,58 @@ pub fn search(shield: &Shield, q: &str) -> Result<Vec<FreeTrack>, String> {
     }
 }
 
-/// The song's audio, ready to decode.
+/// The song's audio, ready to decode: a saved offline copy when there is one.
 pub fn fetch_audio(shield: &Shield, t: &FreeTrack) -> Result<Vec<u8>, String> {
+    if t.source == Source::Local {
+        return std::fs::read(&t.id).map_err(|e| format!("Couldn't open the file ({e})."));
+    }
+    if let Ok(bytes) = std::fs::read(offline_path(t)) {
+        return Ok(bytes);
+    }
     match t.source {
         Source::YouTube => youtube_audio(&t.id),
         _ => crate::net::fetch_media(shield, &stream_url(t)?),
     }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Offline copies of streamed songs.
+
+pub fn offline_dir() -> std::path::PathBuf {
+    crate::config::cache_dir().join("offline")
+}
+
+pub fn offline_path(t: &FreeTrack) -> std::path::PathBuf {
+    let safe: String = t.id.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' }).collect();
+    offline_dir().join(format!("{}-{safe}.audio", t.source.label().to_lowercase().replace(' ', "")))
+}
+
+pub fn is_offline(t: &FreeTrack) -> bool {
+    t.source == Source::Local || offline_path(t).exists()
+}
+
+/// Download a song for offline listening.
+pub fn save_offline(shield: &Shield, t: &FreeTrack) -> Result<(), String> {
+    if is_offline(t) {
+        return Ok(());
+    }
+    let bytes = fetch_audio(shield, t)?;
+    std::fs::create_dir_all(offline_dir()).map_err(|e| e.to_string())?;
+    let p = offline_path(t);
+    let tmp = p.with_extension("part");
+    std::fs::write(&tmp, bytes).map_err(|e| e.to_string())?;
+    std::fs::rename(tmp, p).map_err(|e| e.to_string())
+}
+
+pub fn remove_offline(t: &FreeTrack) {
+    let _ = std::fs::remove_file(offline_path(t));
+}
+
+/// Number of saved songs and their total size in bytes.
+pub fn offline_usage() -> (usize, u64) {
+    std::fs::read_dir(offline_dir())
+        .map(|d| d.flatten().filter(|e| e.path().extension().is_some_and(|x| x == "audio")).fold((0, 0), |(n, b), e| (n + 1, b + e.metadata().map(|m| m.len()).unwrap_or(0))))
+        .unwrap_or((0, 0))
 }
 
 pub fn stream_url(t: &FreeTrack) -> Result<String, String> {
@@ -269,6 +319,7 @@ pub fn stream_url(t: &FreeTrack) -> Result<String, String> {
         // Older libraries may hold Deezer previews; Free mode only plays full songs.
         Source::Deezer => Err("Previews aren't played — Free mode plays full songs only.".into()),
         Source::YouTube => Err("YouTube songs are fetched by yt-dlp.".into()),
+        Source::Local => Err("A file on this PC.".into()),
     }
 }
 

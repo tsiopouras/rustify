@@ -325,6 +325,11 @@ pub struct App {
     pub lfm_token: Option<String>,
     /// Song radio being put together: (seed title, uris, free tracks to register).
     radio_job: Option<Promise<Result<(String, Vec<String>, Vec<FreeTrack>), String>>>,
+    /// Your own music files (Free mode), and a scan in progress.
+    pub local_files: Vec<FreeTrack>,
+    pub local_scan: Option<Promise<Vec<FreeTrack>>>,
+    /// Saving songs for offline: (done, total, job).
+    pub offline_job: Option<(Arc<std::sync::atomic::AtomicUsize>, usize, Promise<usize>)>,
     history_sync: Option<Promise<ApiResult<crate::api::Page<crate::api::PlayHistory>>>>,
     history_synced_at: Option<Instant>,
     pub stats_range: usize,
@@ -450,6 +455,9 @@ impl App {
             lfm_step: None,
             lfm_token: None,
             radio_job: None,
+            local_files: Vec::new(),
+            local_scan: None,
+            offline_job: None,
             history_sync: None,
             history_synced_at: None,
             stats_range: 2,
@@ -508,6 +516,7 @@ impl App {
         app.apply_youtube_bridge();
         app.system_media = crate::system_media::SystemMedia::new(cc, &cc.egui_ctx);
         app.taskbar = crate::taskbar::Taskbar::new(cc, &cc.egui_ctx);
+        app.rescan_local(&cc.egui_ctx);
         app
     }
 
@@ -622,6 +631,60 @@ impl App {
             }
             Ok((title, uris, Vec::new()))
         }));
+    }
+
+    /// Scan the music folders again (in the background).
+    pub fn rescan_local(&mut self, ctx: &egui::Context) {
+        if self.s.music_folders.is_empty() {
+            self.local_files.clear();
+            return;
+        }
+        let folders = self.s.music_folders.clone();
+        self.local_scan = Some(spawn(ctx, move || crate::localfiles::scan(&folders)));
+    }
+
+    /// Save songs for offline listening, one after another in the background.
+    pub fn save_offline(&mut self, ctx: &egui::Context, tracks: Vec<FreeTrack>) {
+        let tracks: Vec<FreeTrack> = tracks.into_iter().filter(|t| !crate::free::is_offline(t) && !t.preview).collect();
+        if tracks.is_empty() {
+            self.toast("Already saved for offline.", ToastKind::Info);
+            return;
+        }
+        if self.offline_job.is_some() {
+            self.toast("Already saving songs; try again when that's done.", ToastKind::Info);
+            return;
+        }
+        let done = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let (d2, shield, total) = (done.clone(), self.shield.clone(), tracks.len());
+        self.offline_job = Some((done, total, spawn(ctx, move || {
+            let mut ok = 0;
+            for t in &tracks {
+                if crate::free::save_offline(&shield, t).is_ok() {
+                    ok += 1;
+                }
+                d2.fetch_add(1, Ordering::Relaxed);
+            }
+            ok
+        })));
+    }
+
+    fn tick_local(&mut self) {
+        if let Some(files) = self.local_scan.as_ref().and_then(|p| p.ready()).cloned() {
+            self.local_scan = None;
+            self.register_free(&files);
+            self.local_files = files;
+        }
+        if let Some((_, total, p)) = &self.offline_job
+            && let Some(ok) = p.ready()
+        {
+            let (ok, total) = (*ok, *total);
+            self.offline_job = None;
+            if ok == total {
+                self.toast(format!("Saved {} for offline listening", crate::ui::widgets::songs(ok)), ToastKind::Success);
+            } else {
+                self.toast(format!("Saved {ok} of {total} songs; the rest couldn't be downloaded."), ToastKind::Error);
+            }
+        }
     }
 
     fn tick_radio(&mut self) {
@@ -1355,6 +1418,7 @@ impl App {
         self.tick_system_media();
         self.tick_scrobbling();
         self.tick_radio();
+        self.tick_local();
         if self.free_mode() {
             self.tick_free(ctx);
         } else if let Some(sp) = self.sp.clone() {
@@ -1424,6 +1488,7 @@ impl App {
     fn play_free(&mut self, ctx: &egui::Context, req: PlayRequest) {
         let (list, context): (Vec<FreeTrack>, Option<String>) = match req.context_uri.as_deref() {
             Some("local:liked") => (self.free_lib.liked.clone(), Some("local:liked".into())),
+            Some("local:playlist:files") => (self.local_files.clone(), Some("local:playlist:files".into())),
             Some(c) if c.starts_with("local:playlist:") => {
                 let id = c.trim_start_matches("local:playlist:");
                 (self.free_lib.playlist(id).map(|p| p.tracks.clone()).unwrap_or_default(), Some(c.to_string()))

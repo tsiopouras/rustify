@@ -384,6 +384,14 @@ fn sidebar_library(app: &mut App, ui: &mut Ui) {
         let lists: Vec<(String, String, usize, Option<String>)> =
             app.free_lib.playlists.iter().map(|p| (p.id.clone(), p.name.clone(), p.tracks.len(), p.image().map(str::to_owned))).collect();
         smart_rows(app, ui);
+        if !app.s.music_folders.is_empty() {
+            let route = Route::Playlist("local:files".into());
+            let sub = if app.local_scan.is_some() { "Scanning…".to_string() } else { format!("{} On this PC • {}", icon::FOLDER_OPEN, songs(app.local_files.len())) };
+            let playing = app.player.context_uri() == "local:playlist:files";
+            if lib_row(app, ui, None, "Your files", &sub, false, app.route == route, playing, false).clicked() {
+                app.act(Action::Nav(route));
+            }
+        }
         for (id, name, n, img) in lists {
             let route = Route::Playlist(format!("local:{id}"));
             let playing = app.player.context_uri() == format!("local:playlist:{id}");

@@ -270,6 +270,11 @@ pub fn art_path(url: &str) -> std::path::PathBuf {
 
 /// Fetch artwork bytes, from disk if cached. Passes the Shield.
 pub fn fetch_art(shield: &Shield, url: &str) -> Result<Vec<u8>, String> {
+    // Covers of your own music files (saved from their tags).
+    if let Some(p) = url.strip_prefix("file:///") {
+        let p = if cfg!(windows) { p.to_string() } else { format!("/{p}") };
+        return std::fs::read(p).map_err(|e| e.to_string());
+    }
     let path = art_path(url);
     if let Ok(bytes) = std::fs::read(&path)
         && !bytes.is_empty() {
@@ -415,7 +420,7 @@ impl BytesLoader for ArtLoader {
     }
 
     fn load(&self, ctx: &egui::Context, uri: &str) -> BytesLoadResult {
-        if !(uri.starts_with("https://") || uri.starts_with("http://")) {
+        if !(uri.starts_with("https://") || uri.starts_with("http://") || uri.starts_with("file:///")) {
             return Err(LoadError::NotSupported);
         }
         let mut cache = self.cache.lock();

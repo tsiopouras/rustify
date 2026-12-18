@@ -164,6 +164,7 @@ pub fn collection(app: &mut App, ui: &mut Ui, id: Option<&str>) {
     let pal = app.pal;
     let (name, desc, list, uri) = match id {
         None => ("Liked Songs".to_string(), String::new(), app.free_lib.liked.clone(), "local:liked".to_string()),
+        Some("files") => ("Your files".to_string(), app.s.music_folders.join(" · "), app.local_files.clone(), "local:playlist:files".to_string()),
         Some(id) => match app.free_lib.playlist(id) {
             Some(p) => (p.name.clone(), p.description.clone(), p.tracks.clone(), p.uri()),
             None => {
@@ -210,7 +211,34 @@ pub fn collection(app: &mut App, ui: &mut Ui, id: Option<&str>) {
         if icon_button(ui, &pal, icon::SHUFFLE, 24.0, false, "Shuffle play").clicked() {
             app.act(Action::Play(PlayRequest { shuffle: Some(true), ..PlayRequest::context(&uri) }));
         }
-        if let Some(id) = id {
+        // Streamed songs can be saved for offline listening.
+        let streamed: Vec<crate::free::FreeTrack> = list.iter().filter(|t| t.source != crate::free::Source::Local).cloned().collect();
+        if !streamed.is_empty() {
+            // Checking files touches the disk: refresh every couple of seconds, not every frame.
+            let saved_id = Id::unique(("offline_saved", uri.clone()));
+            let now = ui.input(|i| i.time);
+            let saved = match ui.ctx().data(|d| d.get_temp::<(f64, usize)>(saved_id)) {
+                Some((at, n)) if now - at < 2.0 => n,
+                _ => {
+                    let n = streamed.iter().filter(|t| crate::free::is_offline(t)).count();
+                    ui.ctx().data_mut(|d| d.insert_temp(saved_id, (now, n)));
+                    n
+                }
+            };
+            let label = match &app.offline_job {
+                Some((d, total, _)) => format!("{}  Saving {}/{}…", icon::CLOUD_ARROW_DOWN, d.load(std::sync::atomic::Ordering::Relaxed), total),
+                None if saved == streamed.len() => format!("{}  Saved for offline", icon::CHECK_CIRCLE),
+                None => format!("{}  Save for offline", icon::CLOUD_ARROW_DOWN),
+            };
+            if app.offline_job.is_some() {
+                ui.ctx().request_repaint_after(std::time::Duration::from_millis(300));
+            }
+            if pill(ui, &pal, &label, false).clicked() && app.offline_job.is_none() && saved < streamed.len() {
+                let ctx = ui.ctx().clone();
+                app.save_offline(&ctx, streamed);
+            }
+        }
+        if let Some(id) = id.filter(|i| *i != "files") {
             let more = icon_button(ui, &pal, icon::DOTS_THREE, 24.0, false, "More options");
             let (id, name2) = (id.to_string(), name.clone());
             egui::Popup::menu(&more).show(|ui| {
