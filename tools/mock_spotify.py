@@ -299,8 +299,12 @@ class H(BaseHTTPRequestHandler):
                 state["track"] = int(uri[-3:]); state["started"] = time.time()
             elif "context_uri" in data:
                 state["context"] = data["context_uri"]; state["started"] = time.time()
+                if data.get("offset", {}).get("uri"):  # like Spotify: start at that song
+                    state["track"] = int(data["offset"]["uri"][-3:])
             else:
                 state["started"] = time.time() - state["paused_at"]
+            if "position_ms" in data and ("uris" in data or "context_uri" in data):
+                state["started"] = time.time() - data["position_ms"] / 1000
             state["playing"] = True
         elif p == "/me/player/next":
             state["track"] = state["queue"].pop(0); state["queue"].append(state["track"] + 20); state["started"] = time.time()

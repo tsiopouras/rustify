@@ -377,6 +377,10 @@ pub struct App {
     /// Full-screen view: hide the lyrics column and show only the cover.
     pub overlay_hide_lyrics: bool,
     size_checked: bool,
+    /// Started with Windows (--minimized).
+    start_minimized: bool,
+    minimize_sent: bool,
+    launched: Instant,
     /// Started with Windows: play the last song once the player is ready.
     resume_pending: bool,
     /// Phase of the moving artwork backdrop (advances only while playing).
@@ -499,6 +503,9 @@ impl App {
             backdrop: Vec::new(),
             overlay_hide_lyrics: false,
             size_checked: false,
+            start_minimized: std::env::args().any(|a| a == "--minimized"),
+            minimize_sent: false,
+            launched: Instant::now(),
             resume_pending: std::env::args().any(|a| a == "--minimized"),
             drift: 0.0,
             scroll_to_top: false,
@@ -1033,6 +1040,10 @@ impl App {
                     }
                 }
                 WebEvent::Ready(id) => {
+                    #[cfg(windows)]
+                    if let (Some(w), Some(v)) = (&self.webplayer, self.s.spotify_volume) {
+                        w.set_volume(v);
+                    }
                     crate::player::set_in_app_device(Some(id));
                     crate::player::set_in_app_starting(false);
                     self.web_state = WebState::Ready;
@@ -1789,8 +1800,36 @@ impl App {
         if self.resume_pending && self.player.has_polled && !web_starting {
             self.resume_pending = false;
             if !self.player.is_playing() {
-                self.player.resume_here(&sp, ctx);
+                match self.s.last_spotify.clone() {
+                    Some((uri, context, pos)) => {
+                        let only = PlayRequest { uris: vec![uri.clone()], position_ms: Some(pos), ..Default::default() };
+                        let req = match context {
+                            // Some contexts (Liked Songs, artists) can't start at a song: then just the song.
+                            Some(c) => PlayRequest { context_uri: Some(c), offset_uri: Some(uri), position_ms: Some(pos), fallback: Some(Box::new(only)), ..Default::default() },
+                            None => only,
+                        };
+                        self.player.play(&sp, ctx, req);
+                    }
+                    None => self.player.resume_here(&sp, ctx),
+                }
             }
+        }
+        // Remember the song (and roughly where in it) and the in-app player's volume for next time.
+        if let Some(st) = &self.player.state {
+            if let Some(item) = &st.item {
+                let pos = st.progress_ms.unwrap_or(0);
+                let context = st.context.as_ref().map(|c| c.uri.clone());
+                if self.s.last_spotify.as_ref().is_none_or(|(u, c, p)| *u != item.uri || *c != context || (st.is_playing && pos.abs_diff(*p) > 20_000)) {
+                    self.s.last_spotify = Some((item.uri.clone(), context, pos));
+                    self.dirty = true;
+                }
+            }
+            if st.device.id.is_some() && st.device.id == crate::player::in_app_device()
+                && let Some(v) = st.device.volume_percent
+                && self.s.spotify_volume != Some(v) {
+                    self.s.spotify_volume = Some(v);
+                    self.dirty = true;
+                }
         }
         // Session validity (first request result).
         if let Some(Some(Err(e))) = self.store.me.as_ref().map(|p| p.ready()) {
@@ -2360,14 +2399,30 @@ impl eframe::App for App {
         }
         self.apply_style(&ctx);
         if !self.size_checked {
-            // A window closed while in mini-player mode is remembered at mini size: restore it.
-            self.size_checked = true;
-            if std::env::args().any(|a| a == "--minimized") {
-                ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
-            }
-            let size = ctx.content_rect().size() * ctx.zoom_factor();
-            if size.x < 900.0 || size.y < 560.0 {
-                ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(1320.0, 840.0)));
+            let minimized = ctx.input(|i| i.viewport().minimized.unwrap_or(false));
+            if self.start_minimized {
+                // Started with Windows: minimize, then check the size once the window is opened.
+                if !self.minimize_sent {
+                    self.minimize_sent = true;
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+                }
+                if minimized || self.launched.elapsed() > Duration::from_secs(5) {
+                    self.start_minimized = false;
+                }
+            } else if !minimized {
+                // A window saved while minimized or in mini-player mode comes back tiny (and maybe
+                // off screen): give it its normal size, centred. Only a visible window reports its size.
+                self.size_checked = true;
+                let size = ctx.content_rect().size() * ctx.zoom_factor();
+                // Windows parks minimized windows at -32000,-32000; a window saved there is lost.
+                let lost = ctx.input(|i| i.viewport().outer_rect).is_some_and(|r| r.min.x < -10_000.0 || r.min.y < -10_000.0);
+                if size.x < 900.0 || size.y < 560.0 || lost {
+                    let full = if lost { size.max(egui::vec2(1320.0, 840.0)) } else { egui::vec2(1320.0, 840.0) };
+                    ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(full));
+                    if let Some(m) = ctx.input(|i| i.viewport().monitor_size) {
+                        ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(((m - full) / 2.0).max(egui::Vec2::ZERO).to_pos2()));
+                    }
+                }
             }
         }
         // Also check once a minute, not only on page changes.

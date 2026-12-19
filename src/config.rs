@@ -273,6 +273,10 @@ pub struct Settings {
     pub shield: ShieldSettings,
     /// Free mode: the last song and where it was playing from, resumed at Windows start-up.
     pub last_free: Option<(crate::free::FreeTrack, Option<String>)>,
+    /// Spotify mode: the last song, where it was playing from and how far in, resumed at Windows start-up.
+    pub last_spotify: Option<(String, Option<String>, u64)>,
+    /// Spotify mode: the volume of Rustify's own player, set again whenever it starts.
+    pub spotify_volume: Option<u32>,
     /// Mini player: the tall card layout (big artwork) instead of the compact bar.
     pub mini_card: bool,
     /// Mini player stays above other windows.
@@ -341,6 +345,8 @@ impl Default for Settings {
             lyrics_offset_ms: 0,
             shield: ShieldSettings::default(),
             last_free: None,
+            last_spotify: None,
+            spotify_volume: None,
             mini_card: false,
             mini_pinned: true,
             in_app_playback: true,

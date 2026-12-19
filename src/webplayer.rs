@@ -146,7 +146,8 @@ mod engine {
                 // Component updates stay on: Edge delivers Widevine through them.
                 .with_additional_browser_args(concat!(
                     "--autoplay-policy=no-user-gesture-required ",
-                    "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,Translate,OptimizationHints,MediaRouter,",
+                    "--disable-backgrounding-occluded-windows --disable-renderer-backgrounding --disable-background-timer-throttling ",
+                    "--disable-features=CalculateNativeWinOcclusion,msWebOOUI,msPdfOOUI,msSmartScreenProtection,Translate,OptimizationHints,MediaRouter,",
                     "AutofillServerCommunication,SpareRendererForSitePerProcess,IsolateOrigins,site-per-process,BackForwardCache ",
                     "--disable-site-isolation-trials --renderer-process-limit=1 ",
                     "--disable-gpu --disable-gpu-compositing --in-process-gpu ",
@@ -172,6 +173,10 @@ mod engine {
 
         pub fn events(&self) -> Vec<WebEvent> {
             self.events.try_iter().collect()
+        }
+
+        pub fn set_volume(&self, percent: u32) {
+            let _ = self.view.evaluate_script(&format!("window.rustifyPlayer && window.rustifyPlayer.setVolume({})", percent.min(100) as f32 / 100.0));
         }
 
         pub fn give_token(&self, token: &str) {

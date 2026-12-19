@@ -654,7 +654,8 @@ pub fn ensure_device(sp: &Spotify, preferred: Option<&str>, wait_secs: u32) -> A
         request_in_app_start();
         IN_APP_STARTING.store(true, std::sync::atomic::Ordering::Relaxed);
     }
-    for _ in 0..80 {
+    // Up to 40 s: right after Windows starts, the engine and Spotify's script take a while.
+    for _ in 0..160 {
         if let Some(id) = in_app_device() {
             return Ok(id);
         }
