@@ -114,7 +114,8 @@ fn parse_stamp(tag: &str) -> Option<u64> {
         0 => 0,
         1 => frac.parse::<u64>().ok()? * 100,
         2 => frac.parse::<u64>().ok()? * 10,
-        _ => frac[..3].parse::<u64>().ok()?,
+        // `get`: a malformed stamp from a lyrics site must not cut a character in half.
+        _ => frac.get(..3)?.parse::<u64>().ok()?,
     };
     Some(minutes * 60_000 + secs * 1000 + frac_ms)
 }
@@ -209,6 +210,13 @@ pub fn strip_feat(title: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn odd_stamps_dont_panic() {
+        assert_eq!(parse_stamp("00:12.345"), Some(12_345));
+        assert_eq!(parse_stamp("00:12.1é5"), None);
+        assert_eq!(parse_stamp("00:12.é"), None);
+    }
 
     #[test]
     fn parses_lrc() {

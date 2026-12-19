@@ -224,6 +224,12 @@ pub fn settings(app: &mut App, ui: &mut Ui) {
                 app.toast("Offline songs removed", ToastKind::Success);
             }
         });
+        let mut audius = app.s.audius;
+        if switch_row(ui, &pal, "Audius", "Free mode: search and play full songs from Audius, the free music service for independent artists. Turn it off to use only YouTube and your own files.", &mut audius) {
+            app.s.audius = audius;
+            app.dirty = true;
+            app.apply_youtube_bridge();
+        }
         // YouTube bridge (Free mode, personal use, the user's own yt-dlp). Not on phones: no yt-dlp there.
         if !cfg!(target_os = "android") {
         let mut on = app.s.youtube_bridge;
@@ -254,6 +260,20 @@ pub fn settings(app: &mut App, ui: &mut Ui) {
             ui.ctx().data_mut(|d| d.insert_temp(buf_id, path.clone()));
             if changed && path != app.s.ytdlp_path {
                 app.s.ytdlp_path = path;
+                app.dirty = true;
+                app.apply_youtube_bridge();
+            }
+            let mut cookies = app.s.ytdlp_cookies.clone();
+            row(ui, &pal, "Use my browser's YouTube sign-in", "For private playlists and Liked Music. yt-dlp reads your YouTube sign-in from that browser; Firefox works best (close Chrome or Edge first if they're picked).", |ui| {
+                let name = |b: &str| match b { "" => "Off", "firefox" => "Firefox", "edge" => "Edge", "chrome" => "Chrome", "brave" => "Brave", _ => "Other" };
+                egui::ComboBox::from_id_salt("ytdlp_cookies").selected_text(name(&cookies)).width(120.0).show_ui(ui, |ui| {
+                    for b in ["", "firefox", "edge", "chrome", "brave"] {
+                        ui.selectable_value(&mut cookies, b.to_string(), name(b));
+                    }
+                });
+            });
+            if cookies != app.s.ytdlp_cookies {
+                app.s.ytdlp_cookies = cookies;
                 app.dirty = true;
                 app.apply_youtube_bridge();
             }

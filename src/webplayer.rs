@@ -25,6 +25,8 @@ pub enum WebEvent {
     Error { kind: String, message: String },
     /// A progress line from the page, shown in Settings.
     Log(String),
+    /// What the player is doing now: (track uri, position ms, paused).
+    State(String, u64, bool),
 }
 
 /// Turn the page's JSON message into an event.
@@ -36,6 +38,7 @@ pub fn parse_event(body: &str) -> Option<WebEvent> {
         "ready" => WebEvent::Ready(text("id")).filter_ready()?,
         "not_ready" => WebEvent::NotReady,
         "log" => WebEvent::Log(text("m")),
+        "state" if !text("uri").is_empty() => WebEvent::State(text("uri"), v["pos"].as_u64().unwrap_or(0), v["paused"].as_bool().unwrap_or(true)),
         "error" => WebEvent::Error { kind: text("kind"), message: text("message") },
         _ => return None,
     })
@@ -91,6 +94,10 @@ window.onSpotifyWebPlaybackSDKReady = () => {
   for (const kind of ['initialization_error', 'authentication_error', 'account_error', 'playback_error']) {
     player.addListener(kind, ({ message }) => { if (kind !== 'playback_error') failed = true; send({ t: 'error', kind, message }); });
   }
+  player.addListener('player_state_changed', (st) => {
+    const tr = st && st.track_window && st.track_window.current_track;
+    if (tr) send({ t: 'state', uri: tr.uri, pos: Math.max(0, Math.round(st.position)), paused: !!st.paused });
+  });
   player.addListener('autoplay_failed', () => send({ t: 'error', kind: 'autoplay_failed', message: 'Autoplay was blocked' }));
   log('connecting to Spotify');
   player.connect().then((ok) => { if (!ok && !failed) send({ t: 'error', kind: 'initialization_error', message: 'connect() failed' }); });
@@ -210,5 +217,7 @@ mod tests {
         assert!(parse_event("not json").is_none());
         assert!(describe_error("authentication_error", "").1);
         assert!(matches!(parse_event(r#"{"t":"log","m":"hi"}"#), Some(WebEvent::Log(m)) if m == "hi"));
+        assert!(matches!(parse_event(r#"{"t":"state","uri":"spotify:track:x","pos":1234,"paused":false}"#), Some(WebEvent::State(u, 1234, false)) if u == "spotify:track:x"));
+        assert!(parse_event(r#"{"t":"state","uri":"","pos":0,"paused":true}"#).is_none());
     }
 }

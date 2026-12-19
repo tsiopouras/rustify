@@ -65,6 +65,22 @@ pub struct LocalPlayer {
     fading: Option<(rodio::Player, std::time::Instant)>,
 }
 
+/// Slider percent → amplitude. Squared through the middle (a linear slider is too loud low down),
+/// but never below a tenth of linear, so 1–9% stay audible and every step is a step.
+pub fn gain(percent: u32) -> f32 {
+    let f = percent.min(100) as f32 / 100.0;
+    (f * f).max(f * 0.1)
+}
+
+/// Seekable with a known size, or rodio only seeks forwards (clicking back in a song fails).
+fn decoder(media: &free::Media) -> Result<rodio::Decoder<free::MediaReader>, String> {
+    let mut builder = rodio::Decoder::builder().with_data(media.open()?).with_seekable(true);
+    if let Some(len) = media.len() {
+        builder = builder.with_byte_len(len);
+    }
+    builder.build().map_err(|e| format!("Couldn't decode this song ({e})."))
+}
+
 impl LocalPlayer {
     pub fn new(volume: u32) -> Self {
         Self {
@@ -106,7 +122,7 @@ impl LocalPlayer {
 
     /// Decode a song and wrap it in the effects chain; describes the format for the audio card.
     fn prepare(&mut self, media: free::Media, gain: f32, fade_in: Duration) -> Result<crate::dsp::Fx<rodio::Decoder<free::MediaReader>>, String> {
-        let dec = rodio::Decoder::new(media.open()?).map_err(|e| format!("Couldn't decode this song ({e})."))?;
+        let dec = decoder(&media)?;
         let ch = dec.channels().get();
         self.rate = dec.sample_rate().get();
         self.total = dec.total_duration();
@@ -143,7 +159,7 @@ impl LocalPlayer {
             Ok(mut sink) => {
                 sink.log_on_drop(false);
                 let player = rodio::Player::connect_new(sink.mixer());
-                player.set_volume(self.volume as f32 / 100.0);
+                player.set_volume(gain(self.volume));
                 self.player = Some(player);
                 self.sink = Some(sink);
                 true
@@ -304,9 +320,7 @@ impl LocalPlayer {
     pub fn set_volume(&mut self, v: u32) {
         self.volume = v.min(100);
         if let Some(p) = &self.player {
-            // Perceptual curve: linear sliders feel too loud at the low end.
-            let f = self.volume as f32 / 100.0;
-            p.set_volume(f * f);
+            p.set_volume(gain(self.volume));
         }
     }
 
@@ -470,5 +484,50 @@ impl LocalPlayer {
         }
         out.truncate(50);
         out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn volume_curve() {
+        use super::gain;
+        assert_eq!(gain(0), 0.0);
+        assert_eq!(gain(100), 1.0);
+        // Every percent is louder than the one below it, and 1% isn't silence (-60 dB).
+        assert!((1..=100).all(|p| gain(p) > gain(p - 1)));
+        assert!((gain(1) - 0.001).abs() < 1e-6);
+        assert!((gain(50) - 0.25).abs() < 1e-6);
+    }
+
+    #[test]
+    fn seeks_backwards() {
+        use rodio::Source;
+        // 3 s of 8 kHz mono 16-bit WAV, a ramp so positions are recognisable.
+        let n = 24_000u32;
+        let mut w = Vec::new();
+        w.extend(b"RIFF");
+        w.extend((36 + n * 2).to_le_bytes());
+        w.extend(b"WAVEfmt ");
+        w.extend(16u32.to_le_bytes());
+        w.extend(1u16.to_le_bytes());
+        w.extend(1u16.to_le_bytes());
+        w.extend(8000u32.to_le_bytes());
+        w.extend(16000u32.to_le_bytes());
+        w.extend(2u16.to_le_bytes());
+        w.extend(16u16.to_le_bytes());
+        w.extend(b"data");
+        w.extend((n * 2).to_le_bytes());
+        for i in 0..n {
+            w.extend(((i % 30_000) as i16).to_le_bytes());
+        }
+        let media = crate::free::Media::Mem(std::sync::Arc::new(w));
+        let mut d = super::decoder(&media).unwrap();
+        assert!(d.total_duration().is_some_and(|t| t.as_millis().abs_diff(3000) < 50));
+        d.try_seek(std::time::Duration::from_secs(2)).unwrap();
+        let late = d.next().unwrap();
+        d.try_seek(std::time::Duration::from_millis(500)).unwrap();
+        let early = d.next().unwrap();
+        assert!(early < late, "back seek landed at {early} vs {late}");
     }
 }

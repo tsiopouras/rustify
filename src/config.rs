@@ -287,6 +287,10 @@ pub struct Settings {
     pub youtube_bridge: bool,
     /// Where yt-dlp is; empty = next to Rustify.exe or on PATH.
     pub ytdlp_path: String,
+    /// Free mode: use Audius (off = only YouTube and your own files).
+    pub audius: bool,
+    /// yt-dlp uses this browser's YouTube sign-in ("" = none): private playlists, Liked Music.
+    pub ytdlp_cookies: String,
     /// The latest year whose Rustify Rewind has been opened (hides the Home banner).
     pub rewind_seen: i32,
     /// Scrobbling (empty = not connected).
@@ -352,6 +356,8 @@ impl Default for Settings {
             in_app_playback: true,
             youtube_bridge: false,
             ytdlp_path: String::new(),
+            audius: true,
+            ytdlp_cookies: String::new(),
             rewind_seen: 0,
             listenbrainz_token: String::new(),
             listenbrainz_user: String::new(),
@@ -408,9 +414,14 @@ impl Settings {
 
     pub fn load() -> Self {
         match std::fs::read_to_string(Self::path()) {
-            Ok(text) => serde_json::from_str::<Settings>(&text)
-                .map(|s| s.sanitized())
-                .unwrap_or_default(),
+            Ok(text) => match serde_json::from_str::<Settings>(&text) {
+                Ok(s) => s.sanitized(),
+                Err(_) => {
+                    // Keep the unreadable file instead of overwriting it with defaults on the next save.
+                    let _ = std::fs::copy(Self::path(), Self::path().with_extension("json.unreadable"));
+                    Settings::default()
+                }
+            },
             Err(_) => Settings::default(),
         }
     }

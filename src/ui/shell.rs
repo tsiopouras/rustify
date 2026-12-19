@@ -34,33 +34,45 @@ pub fn main_layout(app: &mut App, ui: &mut Ui) {
             player_bar(app, &mut inner);
         });
 
+    // The page keeps at least PAGE_MIN: the sidebar gives way first, then the side panel floats over
+    // the page instead of squeezing it.
+    const PAGE_MIN: f32 = 600.0;
+    let total = ui.available_width();
+    let side_open = app.side != Side::None;
+    let side_docked = side_open && total - 220.0 - 300.0 >= PAGE_MIN;
+    let side_room = if side_docked { 300.0 } else { 0.0 };
+    let sidebar_max = (total - PAGE_MIN - side_room).clamp(220.0, 420.0);
     let side = egui::Panel::left("sidebar")
         .resizable(true)
-        .default_size(app.s.sidebar_width)
-        .size_range(220.0..=420.0)
+        .default_size(app.s.sidebar_width.min(sidebar_max))
+        .size_range(220.0..=sidebar_max)
         .show_separator_line(false)
         .frame(Frame::new().fill(pal.sidebar).inner_margin(Margin { left: 8, right: 0, top: 8, bottom: 0 }))
         .show(ui, |ui| sidebar(app, ui));
     let w = side.response.rect.width() - 8.0;
-    if (w - app.s.sidebar_width).abs() > 1.0 && !ui.ctx().input(|i| i.pointer.any_down()) {
+    // Only a drag changes the saved width, not the squeeze from a small window.
+    if (w - app.s.sidebar_width).abs() > 1.0 && w < sidebar_max - 1.0 && !ui.ctx().input(|i| i.pointer.any_down()) {
         app.s.sidebar_width = w.clamp(220.0, 420.0);
         app.dirty = true;
     }
 
-    if app.side != Side::None {
+    if side_docked {
+        let side_max = (total - side.response.rect.width() - PAGE_MIN).clamp(300.0, 480.0);
         egui::Panel::right("side_panel")
             .resizable(true)
-            .default_size(340.0)
-            .size_range(300.0..=480.0)
+            .default_size(340.0_f32.min(side_max))
+            .size_range(300.0..=side_max)
             .show_separator_line(false)
             .frame(Frame::new().fill(pal.sidebar).inner_margin(Margin { left: 0, right: 8, top: 8, bottom: 0 }))
             .show(ui, |ui| nowplaying::side_panel(app, ui));
     }
 
+    let mut page_rect = Rect::NOTHING;
     egui::CentralPanel::no_frame()
         .frame(Frame::new().fill(pal.sidebar).inner_margin(Margin { left: 8, right: 8, top: 8, bottom: 0 }))
         .show(ui, |ui| {
             let card = ui.max_rect();
+            page_rect = card;
             ui.painter().rect_filled(card, 12, pal.bg);
             let mut inner = ui.new_child(UiBuilder::new().max_rect(card).layout(Layout::top_down(Align::Min)));
             inner.set_clip_rect(card);
@@ -82,6 +94,9 @@ pub fn main_layout(app: &mut App, ui: &mut Ui) {
             mask_corners(ui.painter(), card, 12.0, pal.sidebar);
         });
 
+    if side_open && !side_docked {
+        floating_side_panel(app, ui, page_rect);
+    }
     nowplaying::overlay(app, ui);
     modals::show(app, ui.ctx());
 }
@@ -270,6 +285,7 @@ fn page(app: &mut App, ui: &mut Ui) {
                     Route::Liked if free => super::freeui::collection(app, ui, None),
                     Route::Playlist(id) if id.starts_with("local:") => super::freeui::collection(app, ui, Some(&id["local:".len()..])),
                     Route::Smart(id) => super::smart::page(app, ui, &id),
+                    Route::Artist(id) if free => super::freeui::artist(app, ui, id.strip_prefix("free:").unwrap_or(&id)),
                     Route::Stats => super::stats::stats(app, ui),
                     Route::Top | Route::Album(_) | Route::Artist(_) | Route::Show(_) | Route::Playlist(_) if free => super::freeui::home(app, ui),
                     Route::Home => pages::home(app, ui),
@@ -522,8 +538,8 @@ fn smart_rows(app: &mut App, ui: &mut Ui) {
     let list: Vec<(String, String)> = app.s.smart_playlists.iter().map(|s| (s.id.clone(), s.name.clone())).collect();
     for (id, name) in list {
         let route = Route::Smart(id);
-        let r = lib_row(app, ui, None, &name, &format!("{} Smart playlist", icon::MAGIC_WAND), false, app.route == route, false, false);
-        if r.clicked() {
+        let r = lib_row(app, ui, None, &name, &format!("{} Smart playlist", icon::MAGIC_WAND), false, app.route == route, false, false, None);
+        if r.open {
             app.act(Action::Nav(route));
         }
     }
@@ -539,7 +555,7 @@ fn sidebar_library(app: &mut App, ui: &mut Ui) {
     if app.free_mode() {
         let liked = app.free_lib.liked.len();
         let here = app.player.context_uri() == "local:liked";
-        if lib_row(app, ui, None, "Liked Songs", &songs(liked), false, app.route == Route::Liked, here, true).clicked() {
+        if lib_row(app, ui, None, "Liked Songs", &songs(liked), false, app.route == Route::Liked, here, true, Some(PlayRequest::context("local:liked"))).open {
             app.act(Action::Nav(Route::Liked));
         }
         let lists: Vec<(String, String, usize, Option<String>)> =
@@ -549,15 +565,16 @@ fn sidebar_library(app: &mut App, ui: &mut Ui) {
             let route = Route::Playlist("local:files".into());
             let sub = if app.local_scan.is_some() { "Scanning…".to_string() } else { format!("{} On this PC • {}", icon::FOLDER_OPEN, songs(app.local_files.len())) };
             let playing = app.player.context_uri() == "local:playlist:files";
-            if lib_row(app, ui, None, "Your files", &sub, false, app.route == route, playing, false).clicked() {
+            if lib_row(app, ui, None, "Your files", &sub, false, app.route == route, playing, false, Some(PlayRequest::context("local:playlist:files"))).open {
                 app.act(Action::Nav(route));
             }
         }
         for (id, name, n, img) in lists {
             let route = Route::Playlist(format!("local:{id}"));
             let playing = app.player.context_uri() == format!("local:playlist:{id}");
-            let r = lib_row(app, ui, img.as_deref(), &name, &format!("Playlist • {}", songs(n)), false, app.route == route, playing, false);
-            if r.clicked() {
+            let play = PlayRequest::context(&format!("local:playlist:{id}"));
+            let r = lib_row(app, ui, img.as_deref(), &name, &format!("Playlist • {}", songs(n)), false, app.route == route, playing, false, Some(play));
+            if r.open {
                 app.act(Action::Nav(route));
             }
         }
@@ -572,8 +589,9 @@ fn sidebar_library(app: &mut App, ui: &mut Ui) {
         let total = app.store.liked.as_ref().and_then(|p| p.lock().total).unwrap_or(0);
         let me_id = app.me().map(|m| m.id.clone()).unwrap_or_default();
         let liked_ctx = format!("spotify:user:{me_id}:collection");
-        let resp = lib_row(app, ui, None, "Liked Songs", &format!("{} Pinned • {}", icon::PUSH_PIN, songs(total)), false, app.route == Route::Liked, app.player.context_uri() == liked_ctx, true);
-        if resp.clicked() {
+        let play = pages::liked_play_request(app, &me_id, 0);
+        let row = lib_row(app, ui, None, "Liked Songs", &format!("{} Pinned • {}", icon::PUSH_PIN, songs(total)), false, app.route == Route::Liked, app.player.context_uri() == liked_ctx, true, Some(play));
+        if row.open {
             app.act(Action::Nav(Route::Liked));
         }
         smart_rows(app, ui);
@@ -585,12 +603,12 @@ fn sidebar_library(app: &mut App, ui: &mut Ui) {
         let playing = app.player.context_uri() == e.uri;
         let pinned = app.s.pinned.contains(&e.uri);
         let sub = if pinned { format!("{} {}", icon::PUSH_PIN, e.subtitle) } else { e.subtitle.clone() };
-        let resp = lib_row(app, ui, e.image.as_deref(), &e.title, &sub, e.circle, selected, playing, false);
-        if resp.clicked() {
+        let row = lib_row(app, ui, e.image.as_deref(), &e.title, &sub, e.circle, selected, playing, false, Some(PlayRequest::context(&e.uri)));
+        if row.open {
             app.act(Action::Nav(e.route.clone()));
         }
         let (uri, title, owned, route) = (e.uri.clone(), e.title.clone(), e.owned, e.route.clone());
-        resp.context_menu(|ui| entry_menu(app, ui, &uri, &title, owned, &route, pinned));
+        row.resp.context_menu(|ui| entry_menu(app, ui, &uri, &title, owned, &route, pinned));
     }
     if loading {
         skeleton_rows(ui, &pal, 3, 54.0);
@@ -650,7 +668,15 @@ pub fn entry_menu(app: &mut App, ui: &mut Ui, uri: &str, title: &str, owned: boo
 }
 
 #[allow(clippy::too_many_arguments)]
-fn lib_row(app: &mut App, ui: &mut Ui, img: Option<&str>, title: &str, sub: &str, circle: bool, selected: bool, playing: bool, liked_tile: bool) -> egui::Response {
+struct LibRow {
+    resp: egui::Response,
+    /// Clicked anywhere but a playable cover: open the list.
+    open: bool,
+}
+
+/// A library row. With `play`, the cover becomes a play button on hover, as in Spotify's sidebar.
+#[allow(clippy::too_many_arguments)]
+fn lib_row(app: &mut App, ui: &mut Ui, img: Option<&str>, title: &str, sub: &str, circle: bool, selected: bool, playing: bool, liked_tile: bool, play: Option<PlayRequest>) -> LibRow {
     let pal = app.pal;
     let h = 54.0 * app.s.density.factor().max(0.9);
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width() - 4.0, h), Sense::click());
@@ -668,6 +694,23 @@ fn lib_row(app: &mut App, ui: &mut Ui, img: Option<&str>, title: &str, sub: &str
         let radius = if circle { (s / 2.0) as u8 } else { 5 };
         paint_art(app, ui, art_rect, img, radius, if circle { icon::USER } else { icon::MUSIC_NOTES });
     }
+    let mut play_clicked = false;
+    if let Some(req) = play {
+        let on_art = resp.hovered() && ui.rect_contains_pointer(art_rect);
+        let t = anim(ui, resp.id.with("art"), on_art);
+        if t > 0.0 {
+            let radius = if circle { (s / 2.0) as u8 } else { 5 };
+            let p = ui.painter();
+            p.rect_filled(art_rect, radius, Color32::from_black_alpha((130.0 * t) as u8));
+            let paused_here = !(playing && app.player.is_playing());
+            let glyph = if paused_here { egui_phosphor::fill::PLAY } else { egui_phosphor::fill::PAUSE };
+            p.text(art_rect.center(), Align2::CENTER_CENTER, glyph, theme::icon_fill(s * 0.42 * (0.85 + 0.15 * t)), with_alpha(Color32::WHITE, t));
+        }
+        if on_art && resp.clicked() {
+            play_clicked = true;
+            app.act(if playing { Action::TogglePlay } else { Action::Play(req) });
+        }
+    }
     let p = ui.painter();
     let tx = art_rect.right() + 12.0;
     let tw = rect.right() - tx - if playing { 26.0 } else { 6.0 };
@@ -679,7 +722,8 @@ fn lib_row(app: &mut App, ui: &mut Ui, img: Option<&str>, title: &str, sub: &str
     if playing {
         p.text(rect.right_center() - Vec2::new(10.0, 0.0), Align2::RIGHT_CENTER, icon::SPEAKER_HIGH, theme::regular(16.0), pal.accent_mid());
     }
-    resp.on_hover_cursor(CursorIcon::PointingHand)
+    let open = resp.clicked() && !play_clicked;
+    LibRow { resp: resp.on_hover_cursor(CursorIcon::PointingHand), open }
 }
 
 pub fn liked_art(p: &egui::Painter, pal: &theme::Palette, rect: Rect, radius: u8) {
@@ -723,7 +767,9 @@ fn top_bar(app: &mut App, ui: &mut Ui) {
             } else {
                 let r = ui.add(
                     egui::Button::new(RichText::new(format!("{}   Search", icon::MAGNIFYING_GLASS)).color(pal.text_dim))
-                        .fill(pal.surface)
+                        // Translucent: a solid surface colour vanishes on pages tinted the same.
+                        .fill(with_alpha(pal.text, 0.08))
+                        .stroke(Stroke::new(1.0, with_alpha(pal.text, 0.06)))
                         .corner_radius(18)
                         .min_size(Vec2::new(220.0, 36.0)),
                 );
@@ -1363,4 +1409,19 @@ pub fn mini_player(app: &mut App, ui: &mut Ui) {
         ui.painter().rect_filled(r, 12, Color32::from_black_alpha((150.0 * a) as u8));
         ui.painter().galley(r.min + Vec2::new(10.0, 5.0), g, white);
     }
+}
+
+/// A small window: the side panel floats over the right of the page.
+fn floating_side_panel(app: &mut App, ui: &mut Ui, page: Rect) {
+    let rect = Rect::from_min_max(Pos2::new(page.right() - 330.0_f32.min(page.width() * 0.6), page.top()), page.max);
+    egui::Area::new(Id::unique("side_panel_float"))
+        .order(egui::Order::Middle)
+        .fixed_pos(rect.min)
+        .show(ui.ctx(), |ui| {
+            let (r, _) = ui.allocate_exact_size(rect.size(), Sense::hover());
+            ui.painter().rect_filled(r.expand(4.0).translate(Vec2::new(-3.0, 4.0)), 16, Color32::from_black_alpha(90));
+            let mut c = ui.new_child(UiBuilder::new().max_rect(r));
+            c.set_clip_rect(r);
+            nowplaying::side_panel(app, &mut c);
+        });
 }

@@ -411,7 +411,10 @@ fn header(app: &mut App, ui: &mut Ui, h: Header) {
     let size = if phone { (ui.available_width() * 0.62).min(240.0) } else if ui.available_width() > 900.0 { 228.0 } else { 180.0 };
     ui.add_space(12.0);
     // A phone: the cover centred on top, the title under it.
-    ui.with_layout(if phone { Layout::top_down(Align::Center) } else { Layout::left_to_right(Align::Center) }, |ui| {
+    // The row is only as tall as the cover: `with_layout` would hand it the page's whole height and
+    // centre the cover in it, far below the title.
+    let layout = if phone { Layout::top_down(Align::Center) } else { Layout::left_to_right(Align::Min) };
+    ui.allocate_ui_with_layout(Vec2::new(ui.available_width(), size), layout, |ui| {
         let (slot, _) = ui.allocate_exact_size(Vec2::splat(size), Sense::hover());
         let rect = Rect::from_center_size(slot.center(), slot.size() * scale);
         let radius = if h.circle { (rect.width() / 2.0) as u8 } else { app.s.art_corners.radius(size) };

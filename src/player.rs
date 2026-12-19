@@ -72,6 +72,15 @@ pub struct Player {
     /// The track a skip is going to, shown until Spotify confirms it (or 5 s pass).
     optimistic: Option<(Track, Instant)>,
     seen_uri: String,
+    seen_reported: String,
+    /// The song Spotify reported before the current one, and when it moved on.
+    left: Option<(String, Instant)>,
+    /// When the last play/skip was sent: a move back after it is real, not a stale answer.
+    track_cmd_at: Option<Instant>,
+    /// Since when polls have looked stale (they're believed after a short while anyway).
+    doubt_since: Option<Instant>,
+    /// What Rustify's own player says it is playing (uri, when): firsthand, unlike the Web API.
+    in_app_uri: Option<(String, Instant)>,
 }
 
 #[derive(Clone, Debug)]
@@ -112,6 +121,11 @@ impl Default for Player {
             burst: None,
             optimistic: None,
             seen_uri: String::new(),
+            seen_reported: String::new(),
+            left: None,
+            track_cmd_at: None,
+            doubt_since: None,
+            in_app_uri: None,
         }
     }
 }
@@ -222,12 +236,16 @@ impl Player {
     pub fn tick(&mut self, sp: &Arc<Spotify>, ctx: &egui::Context, focused: bool) -> bool {
         let mut changed = false;
         // Finished poll?
-        if let Some(p) = &self.poll
-            && let Some(result) = p.ready() {
+        if let Some(result) = self.poll.as_ref().and_then(|p| p.ready()).cloned() {
+                let result = &result;
                 // A poll sent before a command finished can describe the state before it: ask again.
                 let stale = self.cmd_done.is_some_and(|d| d > self.poll_sent);
+                let doubtful = match result {
+                    Ok(state) if !stale => self.looks_stale(state.as_ref()),
+                    _ => false,
+                };
                 match result {
-                    Ok(_) if stale => {}
+                    Ok(_) if stale || doubtful => {}
                     Ok(state) => {
                         let before = self.progress_ms();
                         let same_track = state.as_ref().and_then(|s| s.item.as_ref()).map(|t| t.uri.as_str()) == self.state.as_ref().and_then(|s| s.item.as_ref()).map(|t| t.uri.as_str());
@@ -258,6 +276,10 @@ impl Player {
                             }
                         }
                         let reported = self.state.as_ref().and_then(|s| s.item.as_ref()).map(|t| t.uri.clone()).unwrap_or_default();
+                        if !same_track && !self.seen_reported.is_empty() {
+                            self.left = Some((std::mem::take(&mut self.seen_reported), Instant::now()));
+                        }
+                        self.seen_reported = reported.clone();
                         // Spotify has moved (and no other skip is on its way): believe it over any guess.
                         let moved = self.burst.as_ref().is_none_or(|(_, old)| *old != reported);
                         let skipping = self.pending(CmdKind::Next) || self.pending(CmdKind::Prev);
@@ -274,6 +296,8 @@ impl Player {
                 self.poll = None;
                 let base = if stale {
                     0
+                } else if doubtful {
+                    300
                 } else if self.burst.is_some() {
                     250
                 } else if focused {
@@ -403,6 +427,41 @@ impl Player {
         changed
     }
 
+    /// Spotify's Web API sometimes answers with a state from a few seconds ago, e.g. right after a
+    /// seek: the song you had just left. Distrust a jump back to it that nobody asked for (or one
+    /// that contradicts Rustify's own player) for up to 2.5 s.
+    fn looks_stale(&mut self, state: Option<&PlaybackState>) -> bool {
+        let new = state.and_then(|s| s.item.as_ref()).map(|t| t.uri.as_str()).unwrap_or("");
+        let cur = self.reported_uri();
+        let suspect = !new.is_empty() && !cur.is_empty() && new != cur && {
+            let back = self.left.as_ref().is_some_and(|(u, at)| u == new && at.elapsed() < Duration::from_secs(8) && self.track_cmd_at.is_none_or(|c| c < *at));
+            let ours = state.is_some_and(|s| s.device.id.is_some() && s.device.id == in_app_device());
+            let contradicts = ours && self.in_app_uri.as_ref().is_some_and(|(u, at)| u == cur && at.elapsed() < Duration::from_secs(30));
+            back || contradicts
+        };
+        if !suspect {
+            self.doubt_since = None;
+            return false;
+        }
+        let since = *self.doubt_since.get_or_insert_with(Instant::now);
+        since.elapsed() < Duration::from_millis(2500)
+    }
+
+    /// Rustify's own player reported its state: trust it for the song, position and pause.
+    pub fn in_app_state(&mut self, uri: &str, position_ms: u64, paused: bool) {
+        self.in_app_uri = Some((uri.to_string(), Instant::now()));
+        let ours = self.device().is_some_and(|d| d.id.is_some() && d.id == in_app_device());
+        if ours && self.reported_uri() == uri && self.pending_seek.is_none() && !self.play_pending()
+            && let Some(st) = self.state.as_mut() {
+                st.progress_ms = Some(position_ms);
+                st.is_playing = !paused;
+                self.fetched_at = Instant::now();
+                return;
+            }
+        // A new song or a state change Rustify didn't expect: ask the Web API for the details.
+        self.poll_soon(Duration::from_millis(150));
+    }
+
     fn progress_ms_raw(&self) -> u64 {
         self.state.as_ref().and_then(|s| s.progress_ms).unwrap_or(0)
     }
@@ -415,6 +474,9 @@ impl Player {
         label: &str,
         f: impl FnOnce(&Spotify) -> ApiResult<()> + Send + 'static,
     ) {
+        if matches!(kind, CmdKind::Play | CmdKind::Next | CmdKind::Prev | CmdKind::Transfer) {
+            self.track_cmd_at = Some(Instant::now());
+        }
         let sp2 = sp.clone();
         self.cmds.push(Cmd { kind, label: label.to_string(), promise: spawn(ctx, move || f(&sp2)) });
     }
@@ -727,6 +789,27 @@ mod tests {
         let mut r = dev("r", "Computer", false);
         r.is_restricted = true;
         assert_eq!(pick_device(&[r], None), None);
+    }
+
+    fn at(uri: &str) -> PlaybackState {
+        PlaybackState { item: Some(Track { uri: uri.into(), ..Default::default() }), ..Default::default() }
+    }
+
+    #[test]
+    fn stale_jump_back_is_doubted() {
+        let mut p = Player { state: Some(at("b")), seen_reported: "b".into(), ..Default::default() };
+        p.left = Some(("a".into(), Instant::now()));
+        // Back to the song just left, unasked: doubted for a moment.
+        assert!(p.looks_stale(Some(&at("a"))));
+        // Moving on to a new song is believed.
+        assert!(!p.looks_stale(Some(&at("c"))));
+        // After a skip or play request, going back is real.
+        p.track_cmd_at = Some(Instant::now());
+        assert!(!p.looks_stale(Some(&at("a"))));
+        // A doubt never lasts: after 2.5 s Spotify is believed.
+        p.track_cmd_at = None;
+        p.doubt_since = Some(Instant::now() - Duration::from_secs(3));
+        assert!(!p.looks_stale(Some(&at("a"))));
     }
 
     #[test]

@@ -409,6 +409,9 @@ pub struct App {
     web_low_memory: Option<bool>,
     /// Started with Windows: play the last song once the player is ready.
     resume_pending: bool,
+    /// After a start-up resume: (when it was last tried, attempts). Retried until the song really
+    /// plays, because right after Windows signs in the network or the player may not be ready.
+    resume_watch: Option<(Instant, u8)>,
     /// Phase of the moving artwork backdrop (advances only while playing).
     pub drift: f32,
     /// Start the next page at the top (pages otherwise remember where they were scrolled).
@@ -547,6 +550,7 @@ impl App {
             memory_trimmed: false,
             web_low_memory: None,
             resume_pending: std::env::args().any(|a| a == "--minimized"),
+            resume_watch: None,
             drift: 0.0,
             scroll_to_top: false,
             startup_enabled: None,
@@ -995,7 +999,10 @@ impl App {
     pub fn apply_youtube_bridge(&mut self) {
         self.ytdlp_found = if self.s.youtube_bridge { free::locate_ytdlp(&self.s.ytdlp_path) } else { None };
         free::set_ytdlp(self.ytdlp_found.clone());
+        free::set_ytdlp_cookies(&self.s.ytdlp_cookies);
+        free::set_audius(self.s.audius);
         self.free_results.clear();
+        self.free_trending = None;
     }
 
     /// Close the in-app player (its engine and memory go with it).
@@ -1091,6 +1098,7 @@ impl App {
                     self.web_state = WebState::Ready;
                     self.player.poll_soon(Duration::from_millis(300));
                 }
+                WebEvent::State(uri, pos, paused) => self.player.in_app_state(&uri, pos, paused),
                 WebEvent::NotReady => {
                     crate::player::set_in_app_device(None);
                     self.web_state = WebState::Starting;
@@ -1245,6 +1253,10 @@ impl App {
     }
 
     fn run(&mut self, ctx: &egui::Context, a: Action) {
+        // The user took over: a start-up resume must not fight them.
+        if matches!(a, Action::Play(_) | Action::TogglePlay | Action::Next | Action::Prev | Action::SeekTo(_) | Action::Transfer(_)) {
+            self.resume_watch = None;
+        }
         if self.free_mode() {
             if let Some(a) = self.run_free(ctx, a) {
                 self.run_shared(ctx, a);
@@ -1572,8 +1584,12 @@ impl App {
     fn tick_free(&mut self, ctx: &egui::Context) {
         let shield = self.shield.clone();
         self.local.tick(ctx, &shield);
+        let retrying = self.resume_watch.is_some_and(|(_, n)| n < 4);
         for e in std::mem::take(&mut self.local.errors) {
-            self.toast(e, ToastKind::Error);
+            // A start-up resume that fails (no network yet) is retried quietly.
+            if !retrying {
+                self.toast(e, ToastKind::Error);
+            }
         }
         // Volume set through the shared controls (slider, number box, keys).
         if let Some(v) = self.player.volume_target.take() {
@@ -1590,9 +1606,29 @@ impl App {
                 self.s.last_free = Some((t.clone(), self.local.context.clone()));
                 self.dirty = true;
             }
-        if std::mem::take(&mut self.resume_pending)
-            && self.local.current().is_none()
+        let resume_now = std::mem::take(&mut self.resume_pending) && self.local.current().is_none();
+        let retry = match self.resume_watch {
+            Some(_) if self.local.is_playing() && !self.local.is_loading() && self.local.progress_ms() > 0 => {
+                self.resume_watch = None;
+                false
+            }
+            Some((at, n)) if at.elapsed() > Duration::from_secs(6) && !self.local.is_loading() => {
+                if n >= 4 {
+                    self.resume_watch = None;
+                    self.toast("Couldn't resume your last song. Check your connection.", ToastKind::Error);
+                    false
+                } else {
+                    self.resume_watch = Some((Instant::now(), n + 1));
+                    true
+                }
+            }
+            _ => false,
+        };
+        if (resume_now || retry)
             && let Some((t, context)) = self.s.last_free.clone() {
+                if resume_now {
+                    self.resume_watch = Some((Instant::now(), 0));
+                }
                 self.register_free(std::slice::from_ref(&t));
                 let req = match context {
                     Some(c) => PlayRequest { context_uri: Some(c), offset_uri: Some(t.uri()), ..Default::default() },
@@ -1840,21 +1876,41 @@ impl App {
         // Started with Windows: carry on with the last song, on this PC.
         // (Wait for the in-app player first, so the song resumes there rather than in the Spotify app.)
         let web_starting = self.web_state == crate::webplayer::WebState::Starting && self.web_started.elapsed() < Duration::from_secs(25);
+        let mut resume = false;
         if self.resume_pending && self.player.has_polled && !web_starting {
             self.resume_pending = false;
             if !self.player.is_playing() {
-                match self.s.last_spotify.clone() {
-                    Some((uri, context, pos)) => {
-                        let only = PlayRequest { uris: vec![uri.clone()], position_ms: Some(pos), ..Default::default() };
-                        let req = match context {
-                            // Some contexts (Liked Songs, artists) can't start at a song: then just the song.
-                            Some(c) => PlayRequest { context_uri: Some(c), offset_uri: Some(uri), position_ms: Some(pos), fallback: Some(Box::new(only)), ..Default::default() },
-                            None => only,
-                        };
-                        self.player.play(&sp, ctx, req);
-                    }
-                    None => self.player.resume_here(&sp, ctx),
+                resume = true;
+                self.resume_watch = Some((Instant::now(), 0));
+            }
+        }
+        // A fresh player can accept the request and still sit at 0:00, and right after sign-in the
+        // network may not be up yet: check, and try again a few times.
+        if let Some((at, n)) = self.resume_watch {
+            let busy = self.player.pending(CmdKind::Play) || self.player.pending(CmdKind::Transfer);
+            if self.player.is_playing() && self.player.progress_ms() > 1500 {
+                self.resume_watch = None;
+            } else if !busy && at.elapsed() > Duration::from_secs(8) {
+                if n >= 3 {
+                    self.resume_watch = None;
+                } else {
+                    self.resume_watch = Some((Instant::now(), n + 1));
+                    resume = true;
                 }
+            }
+        }
+        if resume {
+            match self.s.last_spotify.clone() {
+                Some((uri, context, pos)) => {
+                    let only = PlayRequest { uris: vec![uri.clone()], position_ms: Some(pos), ..Default::default() };
+                    let req = match context {
+                        // Some contexts (Liked Songs, artists) can't start at a song: then just the song.
+                        Some(c) => PlayRequest { context_uri: Some(c), offset_uri: Some(uri), position_ms: Some(pos), fallback: Some(Box::new(only)), ..Default::default() },
+                        None => only,
+                    };
+                    self.player.play(&sp, ctx, req);
+                }
+                None => self.player.resume_here(&sp, ctx),
             }
         }
         // Remember the song (and roughly where in it) and the in-app player's volume for next time.

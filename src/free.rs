@@ -109,7 +109,8 @@ impl FreeTrack {
             kind: "track".into(),
             duration_ms: self.playable_ms(),
             explicit: self.explicit,
-            artists: vec![api::ArtistRef { id: String::new(), name: self.artist.clone(), uri: String::new() }],
+            // "free:<name>" opens Free mode's artist page (their songs on YouTube / Audius).
+            artists: vec![api::ArtistRef { id: if self.artist.is_empty() { String::new() } else { format!("free:{}", self.artist) }, name: self.artist.clone(), uri: String::new() }],
             album: Some(api::Album { name: self.album.clone(), images, ..Default::default() }),
             preview: self.preview,
             ..Default::default()
@@ -244,9 +245,25 @@ fn deezer_collection(shield: &Shield, kind: &str, id: &str) -> Result<(String, V
 // ---------------------------------------------------------------------------------------------
 // Search & playback URLs
 
+static AUDIUS_ON: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+/// Settings → Music source: Audius can be switched off (then only YouTube and your files).
+pub fn set_audius(on: bool) {
+    AUDIUS_ON.store(on, Ordering::Relaxed);
+}
+
+pub fn audius_on() -> bool {
+    AUDIUS_ON.load(Ordering::Relaxed)
+}
+
+pub const NO_SOURCE: &str = "Every music source is off. Turn on Audius or the YouTube bridge in Settings → Music source.";
+
 pub fn search(shield: &Shield, q: &str) -> Result<Vec<FreeTrack>, String> {
-    if ytdlp().is_none() {
-        return audius_search(shield, q);
+    match (audius_on(), ytdlp().is_some()) {
+        (true, false) => return audius_search(shield, q),
+        (false, true) => return youtube_search(q, 15),
+        (false, false) => return Err(NO_SOURCE.into()),
+        (true, true) => {}
     }
     // Audius and YouTube side by side; Audius first. Either one failing still shows the other.
     let (audius, youtube) = std::thread::scope(|s| {
@@ -300,6 +317,14 @@ impl std::io::Seek for MediaReader {
 }
 
 impl Media {
+    /// Size in bytes: the decoder needs it to seek (backwards too) and to know the length.
+    pub fn len(&self) -> Option<u64> {
+        match self {
+            Media::Mem(b) => Some(b.len() as u64),
+            Media::File(p) => std::fs::metadata(p).ok().map(|m| m.len()),
+        }
+    }
+
     pub fn open(&self) -> Result<MediaReader, String> {
         Ok(match self {
             Media::Mem(b) => MediaReader::Mem(std::io::Cursor::new(SharedBytes(b.clone()))),
@@ -412,7 +437,7 @@ impl Wanted {
 /// Find a full-length version on Audius that clearly matches (title and artist).
 pub fn find(shield: &Shield, w: &Wanted) -> Option<FreeTrack> {
     let q = format!("{} {}", w.artist, crate::lyrics::strip_feat(&w.title));
-    let audius = audius_search(shield, q.trim()).ok().and_then(|r| r.into_iter().find(|t| same_song(&t.title, &t.artist, &w.title, &w.artist)));
+    let audius = if audius_on() { audius_search(shield, q.trim()).ok().and_then(|r| r.into_iter().find(|t| same_song(&t.title, &t.artist, &w.title, &w.artist))) } else { None };
     if audius.is_some() || ytdlp().is_none() {
         return audius;
     }
@@ -456,10 +481,22 @@ pub fn locate_ytdlp(custom: &str) -> Option<std::path::PathBuf> {
     places.into_iter().find(|p| p.is_file())
 }
 
+static YTDLP_COOKIES: parking_lot::Mutex<String> = parking_lot::Mutex::new(String::new());
+
+/// Settings: let yt-dlp use this browser's YouTube sign-in (private playlists, Liked Music).
+pub fn set_ytdlp_cookies(browser: &str) {
+    *YTDLP_COOKIES.lock() = browser.to_string();
+}
+
 fn ytdlp_run(args: &[&str]) -> Result<Vec<u8>, String> {
     let exe = ytdlp().ok_or("The YouTube bridge is off (Settings → Music source).")?;
     let mut cmd = std::process::Command::new(exe);
-    cmd.args(["--ignore-config", "--no-warnings", "--quiet"]).args(args).stdin(std::process::Stdio::null());
+    cmd.args(["--ignore-config", "--no-warnings", "--quiet"]);
+    let browser = YTDLP_COOKIES.lock().clone();
+    if !browser.is_empty() {
+        cmd.args(["--cookies-from-browser", &browser]);
+    }
+    cmd.args(args).stdin(std::process::Stdio::null());
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -480,14 +517,23 @@ fn youtube_entry(v: &Value) -> Option<FreeTrack> {
     if id.len() != 11 {
         return None; // channels and playlists, not videos
     }
-    let channel = v["channel"].as_str().or(v["uploader"].as_str()).unwrap_or("").trim_end_matches(" - Topic").trim().to_string();
-    let title = clean_video_title(v["title"].as_str().unwrap_or(""));
-    if title.is_empty() || matches!(title.as_str(), "[Deleted video]" | "[Private video]") {
+    let raw_channel = v["channel"].as_str().or(v["uploader"].as_str()).unwrap_or("");
+    let topic = raw_channel.ends_with(" - Topic");
+    let channel = raw_channel.trim_end_matches(" - Topic").trim().to_string();
+    let raw = v["title"].as_str().unwrap_or("");
+    if raw.is_empty() || matches!(raw, "[Deleted video]" | "[Private video]") {
         return None;
     }
-    let (artist, title) = match title.split_once(" - ") {
-        Some((a, t)) => (a.trim().to_string(), t.trim().to_string()),
-        None => (channel, title),
+    let title = clean_video_title(raw);
+    let title = if title.is_empty() { raw.trim().to_string() } else { title };
+    // YouTube Music songs ("Artist - Topic" channels, or entries that name their artists) carry the
+    // real song title, which may itself contain " - " (e.g. "Song - Remastered"): don't split it.
+    let named = v["artists"].as_array().and_then(|a| a.first()).and_then(|a| a.as_str()).or(v["artist"].as_str()).map(str::to_owned);
+    let (artist, title) = match (named, title.split_once(" - ")) {
+        (Some(a), _) => (a, raw.trim().to_string()),
+        (None, _) if topic => (channel, raw.trim().to_string()),
+        (None, Some((a, t))) => (a.trim().to_string(), t.trim().to_string()),
+        (None, None) => (channel, title),
     };
     Some(FreeTrack {
         source: Source::YouTube,
@@ -509,13 +555,42 @@ pub fn youtube_search(q: &str, n: usize) -> Result<Vec<FreeTrack>, String> {
     Ok(String::from_utf8_lossy(&out).lines().filter_map(|l| serde_json::from_str::<Value>(l).ok()).filter_map(|v| youtube_entry(&v)).collect())
 }
 
+/// A YouTube Music link in the form yt-dlp reads best: `browse/VL<id>` is the playlist `<id>`.
+fn youtube_link(link: &str) -> String {
+    let link = link.trim();
+    if let Some(rest) = link.split("music.youtube.com/browse/VL").nth(1) {
+        let id: String = rest.chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_').collect();
+        return format!("https://music.youtube.com/playlist?list={id}");
+    }
+    link.to_string()
+}
+
 /// A YouTube / YouTube Music playlist (every video) or a single video.
 fn youtube_list(link: &str) -> Result<(String, Vec<FreeTrack>), String> {
-    let link = link.replace("music.youtube.com", "www.youtube.com");
-    let out = ytdlp_run(&["--flat-playlist", "--dump-single-json", &link])?;
+    let link = youtube_link(link);
+    // yt-dlp reads YouTube Music pages itself; if that fails, the same list on youtube.com.
+    let out = match ytdlp_run(&["--flat-playlist", "--dump-single-json", &link]) {
+        Err(e) if link.contains("music.youtube.com") => ytdlp_run(&["--flat-playlist", "--dump-single-json", &link.replace("music.youtube.com", "www.youtube.com")]).map_err(|_| e),
+        r => r,
+    }
+    .map_err(|e| {
+        let l = e.to_lowercase();
+        if l.contains("private") || l.contains("sign in") || l.contains("does not exist") || l.contains("login") {
+            format!("{e}\n\nPrivate playlists and Liked Music need your YouTube sign-in: Settings → Music source → “Use my browser's YouTube sign-in”.")
+        } else {
+            e
+        }
+    })?;
     let v: Value = serde_json::from_slice(&out).map_err(|e| format!("yt-dlp gave unexpected output: {e}"))?;
     match v["entries"].as_array() {
-        Some(entries) => Ok((v["title"].as_str().unwrap_or("YouTube playlist").to_string(), entries.iter().filter_map(youtube_entry).collect())),
+        Some(entries) => {
+            let tracks: Vec<FreeTrack> = entries.iter().filter_map(youtube_entry).collect();
+            if tracks.is_empty() {
+                return Err("That YouTube playlist is empty, or every song in it is private or deleted.".into());
+            }
+            let name = v["title"].as_str().unwrap_or("YouTube playlist").trim_start_matches("Album - ").to_string();
+            Ok((name, tracks))
+        }
         None => {
             let t = youtube_entry(&v).ok_or("That YouTube link isn't a video or a playlist.")?;
             Ok((t.title.clone(), vec![t]))
@@ -1079,5 +1154,26 @@ mod tests {
         assert_eq!(t.playable_ms(), 30_000);
         assert!(t.to_track().preview);
         assert_eq!(t.uri(), "deezer:track:1");
+    }
+}
+
+#[cfg(test)]
+mod youtube_tests {
+    use super::*;
+
+    #[test]
+    fn youtube_entries_and_links() {
+        let e = |j: &str| youtube_entry(&serde_json::from_str(j).unwrap()).unwrap();
+        // A YouTube Music song keeps its full title.
+        let t = e(r#"{"id":"abcdefghijk","title":"Song - Remastered 2011","channel":"The Band - Topic"}"#);
+        assert_eq!((t.artist.as_str(), t.title.as_str()), ("The Band", "Song - Remastered 2011"));
+        // A music video is split into artist and title.
+        let t = e(r#"{"id":"abcdefghijk","title":"The Band - Song (Official Video)","channel":"TheBandVEVO"}"#);
+        assert_eq!((t.artist.as_str(), t.title.as_str()), ("The Band", "Song"));
+        // Named artists win.
+        let t = e(r#"{"id":"abcdefghijk","title":"Song","artists":["Singer"],"channel":"x"}"#);
+        assert_eq!(t.artist, "Singer");
+        assert_eq!(youtube_link("https://music.youtube.com/browse/VLPLabc_-1?si=x"), "https://music.youtube.com/playlist?list=PLabc_-1");
+        assert_eq!(youtube_link("https://music.youtube.com/playlist?list=OLAK5uy"), "https://music.youtube.com/playlist?list=OLAK5uy");
     }
 }

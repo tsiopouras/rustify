@@ -10,6 +10,16 @@ use crate::theme::{self, with_alpha};
 use eframe::egui::{self, Align, Color32, Id, Layout, RichText, Ui, Vec2};
 use egui_phosphor::regular as icon;
 
+/// Where Free mode's songs come from right now, for labels: "Audius and YouTube", "YouTube", …
+fn sources() -> &'static str {
+    match (free::audius_on(), free::ytdlp().is_some()) {
+        (true, true) => "Audius and YouTube",
+        (false, true) => "YouTube",
+        (true, false) => "Audius",
+        (false, false) => "your own files",
+    }
+}
+
 fn tracks(list: &[FreeTrack]) -> Vec<Track> {
     list.iter().map(FreeTrack::to_track).collect()
 }
@@ -21,7 +31,7 @@ fn mode_banner(app: &mut App, ui: &mut Ui) {
         ui.horizontal_wrapped(|ui| {
             ui.label(RichText::new(icon::SPARKLE).size(18.0).color(pal.accent_mid()));
             ui.label(RichText::new("Free mode").font(theme::bold(14.0)).color(pal.text));
-            ui.label(RichText::new("Full-length songs from Audius · playlists saved on this computer.").color(pal.text_dim));
+            ui.label(RichText::new(format!("Full-length songs from {} · playlists saved on this computer.", sources())).color(pal.text_dim));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if link_label(ui, &pal, "Use Spotify instead", theme::semibold(12.5), pal.accent_mid()).clicked() {
                     app.act(Action::Nav(Route::Settings));
@@ -57,8 +67,8 @@ pub fn home(app: &mut App, ui: &mut Ui) {
         library_grid(app, ui, true);
     }
 
-    // Trending full-length songs on Audius.
-    {
+    // Trending full-length songs on Audius (when Audius is on).
+    if free::audius_on() {
         if app.free_trending.is_none() {
             let shield = app.shield.clone();
             app.free_trending = Some(spawn(ui.ctx(), move || free::audius_trending(&shield)));
@@ -110,7 +120,7 @@ pub fn search(app: &mut App, ui: &mut Ui) {
     app.page_tint = Some(pal.surface_hover);
     ui.add_space(6.0);
     if app.search_query.is_empty() {
-        empty_state(ui, &pal, icon::MAGNIFYING_GLASS, "Search free music", "Full-length songs from Audius — independent artists, free to stream.");
+        empty_state(ui, &pal, icon::MAGNIFYING_GLASS, "Search free music", &format!("Full-length songs from {}.", sources()));
         return;
     }
     let Some(res) = app.free_results.get(&app.search_query).and_then(|p| p.ready()).cloned() else {
@@ -127,11 +137,11 @@ pub fn search(app: &mut App, ui: &mut Ui) {
         }
     };
     if list.is_empty() {
-        empty_state(ui, &pal, icon::MAGNIFYING_GLASS, &format!("No results for “{}”", app.search_query), "Try different words — Free mode finds full songs on Audius.");
+        empty_state(ui, &pal, icon::MAGNIFYING_GLASS, &format!("No results for “{}”", app.search_query), &format!("Try different words — Free mode searches {}.", sources()));
         return;
     }
     app.register_free(&list);
-    section_title(ui, &pal, if crate::free::ytdlp().is_some() { "Full songs · Audius and YouTube" } else { "Full songs · Audius" }, None);
+    section_title(ui, &pal, &format!("Full songs · {}", sources()), None);
     let ts = tracks(&list);
     let rows: Vec<Row> = ts.iter().enumerate().map(|(i, t)| Row { track: t, added: None, index: i }).collect();
     let uris = ts.iter().map(|t| t.uri.clone()).collect();
@@ -287,4 +297,93 @@ pub fn collection(app: &mut App, ui: &mut Ui, id: Option<&str>) {
     };
     track_table(app, ui, &rows, &lctx);
     let _ = with_alpha;
+}
+
+/// Free mode's artist page: your saved songs by them, then their songs found on YouTube / Audius.
+pub fn artist(app: &mut App, ui: &mut Ui, name: &str) {
+    let pal = app.pal;
+    let key = format!("artist:{name}");
+    if !app.free_results.contains_key(&key) {
+        let shield = app.shield.clone();
+        let q = name.to_string();
+        app.free_results.insert(key.clone(), spawn(ui.ctx(), move || free::search(&shield, &q)));
+    }
+    let same = |t: &FreeTrack| free::normalize(&t.artist) == free::normalize(name);
+    // Yours first: liked songs, playlists and files, each song once.
+    let mut mine: Vec<FreeTrack> = Vec::new();
+    for t in app.free_lib.liked.iter().chain(app.free_lib.playlists.iter().flat_map(|p| p.tracks.iter())).chain(app.local_files.iter()) {
+        if same(t) && !t.preview && !mine.iter().any(|m| m.uri() == t.uri()) {
+            mine.push(t.clone());
+        }
+    }
+    let found: Option<Result<Vec<FreeTrack>, String>> = app.free_results.get(&key).and_then(|p| p.ready()).cloned();
+    let more: Vec<FreeTrack> = match &found {
+        Some(Ok(list)) => {
+            // Their songs, best matches first; other artists' songs that mention them go last.
+            let (mut theirs, rest): (Vec<FreeTrack>, Vec<FreeTrack>) = list.iter().filter(|t| !mine.iter().any(|m| m.uri() == t.uri())).cloned().partition(|t| same(t));
+            theirs.extend(rest);
+            theirs
+        }
+        _ => Vec::new(),
+    };
+    let all: Vec<FreeTrack> = mine.iter().chain(more.iter()).cloned().collect();
+    app.register_free(&all);
+    let art = all.iter().find_map(|t| t.image.clone());
+    if let Some(u) = all.iter().find_map(|t| t.image_small.clone())
+        && let Some(c) = app.color_for(ui.ctx(), &u) {
+            app.page_tint = Some(c);
+        }
+
+    // Header: a round picture (their first cover), name, and play.
+    ui.add_space(12.0);
+    let phone = ui.available_width() < 560.0;
+    let size = if phone { 120.0 } else { 180.0 };
+    ui.allocate_ui_with_layout(Vec2::new(ui.available_width(), size), Layout::left_to_right(Align::Center), |ui| {
+        let (rect, _) = ui.allocate_exact_size(Vec2::splat(size), egui::Sense::hover());
+        ui.painter().circle_filled(rect.center() + Vec2::new(0.0, 8.0), size / 2.0 - 4.0, Color32::from_black_alpha(100));
+        paint_art(app, ui, rect, art.as_deref(), (size / 2.0) as u8, icon::USER);
+        ui.add_space(22.0);
+        ui.vertical(|ui| {
+            ui.label(RichText::new("Artist").font(theme::semibold(13.0)).color(pal.text));
+            let fs = if name.chars().count() > 22 { 34.0 } else if phone { 36.0 } else { 56.0 };
+            ui.add(egui::Label::new(RichText::new(name).font(theme::black(fs)).color(pal.text)).wrap());
+            ui.label(RichText::new(format!("{} saved · more from {}", songs(mine.len()), sources())).color(pal.text_dim));
+        });
+    });
+    ui.add_space(16.0);
+    let uris: Vec<String> = all.iter().map(FreeTrack::uri).collect();
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 14.0;
+        let here = !uris.is_empty() && uris.iter().any(|u| u == app.player.current_uri()) && app.player.context_uri().is_empty();
+        if play_button(ui, &pal, 56.0, here && app.player.shown_playing(), false).clicked() && !uris.is_empty() {
+            app.act(if here { Action::TogglePlay } else { Action::Play(PlayRequest { uris: uris.clone(), ..Default::default() }) });
+        }
+        if icon_button(ui, &pal, icon::SHUFFLE, 24.0, false, "Shuffle play").clicked() && !uris.is_empty() {
+            app.act(Action::Play(PlayRequest { uris: uris.clone(), shuffle: Some(true), ..Default::default() }));
+        }
+    });
+    ui.add_space(12.0);
+    let table = |app: &mut App, ui: &mut Ui, list: &[FreeTrack]| {
+        let ts = tracks(list);
+        let rows: Vec<Row> = ts.iter().enumerate().map(|(i, t)| Row { track: t, added: None, index: i }).collect();
+        track_table(app, ui, &rows, &ListCtx { uris: ts.iter().map(|t| t.uri.clone()).collect(), show_album: true, ..Default::default() });
+    };
+    if !mine.is_empty() {
+        section_title(ui, &pal, "In your library", None);
+        table(app, ui, &mine);
+        ui.add_space(12.0);
+    }
+    section_title(ui, &pal, "Songs", None);
+    match found {
+        None => skeleton_rows(ui, &pal, 6, 56.0),
+        Some(Err(e)) => {
+            if error_state(ui, &pal, &e) {
+                app.free_results.remove(&key);
+            }
+        }
+        Some(Ok(_)) if more.is_empty() => {
+            ui.label(RichText::new("Nothing more found for this artist.").color(pal.text_faint));
+        }
+        Some(Ok(_)) => table(app, ui, &more),
+    }
 }
