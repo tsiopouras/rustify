@@ -461,8 +461,9 @@ pub fn lyrics_view(app: &mut App, ui: &mut Ui, big: bool) {
         }
     };
     let scale = app.s.lyrics_scale;
-    let fs = if big { 40.0 * scale } else { 22.0 * scale };
-    let gap = if big { 22.0 } else { 12.0 };
+    // Big, bold lines that scale with the space they have (a phone gets smaller ones).
+    let fs = if big { (ui.available_width() * 0.062).clamp(26.0, 46.0) * scale } else { 22.0 * scale };
+    let gap = if big { fs * 0.5 } else { 12.0 };
     let align = if app.s.lyrics_centered && !big { Align::Center } else { Align::Min };
     // Lyrics always sit on the cover-coloured backdrop: translucent white reads best there.
     let base = Color32::WHITE;
@@ -488,10 +489,10 @@ pub fn lyrics_view(app: &mut App, ui: &mut Ui, big: bool) {
             }
             let level = |c: Option<usize>, i: usize| match c.map(|c| (i as i64 - c as i64).unsigned_abs()).unwrap_or(i as u64 + 1) {
                 0 => 1.0,
-                1 => 0.46,
-                2 => 0.34,
-                3 => 0.26,
-                _ => 0.2f32,
+                1 => 0.5,
+                2 => 0.4,
+                3 => 0.32,
+                _ => 0.26f32,
             };
             // Lyrics only move while music plays; line fades are driven by egui's own animations.
             if app.player.is_playing() {
@@ -552,60 +553,32 @@ pub fn lyrics_view(app: &mut App, ui: &mut Ui, big: bool) {
                             continue;
                         }
                         let active = cur == Some(i);
-                        let dist = cur.map(|c| (i as i64 - c as i64).unsigned_abs()).unwrap_or(9);
+                        // Before the first line, it is the next one up.
+                        let dist = cur.map(|c| (i as i64 - c as i64).unsigned_abs()).unwrap_or(i as u64 + 1);
                         let next_ms = lines.get(i + 1).map(|l| l.ms).unwrap_or(line.ms + 5000);
                         let sw = if active { sweep(line, next_ms, pos) } else { Sweep::default() };
-                        let (sung, held) = (sw.sung, if app.s.animations { sw.held } else { 0.0 });
+                        let anim = app.s.animations;
                         let size = fs;
-                        let font = theme::black(size);
-                        let lh = size * 1.16;
+                        let font = theme::bold(size);
+                        let lh = size * 1.18;
                         let wrap_w = ui.available_width();
-                        // Active line: estimated word-by-word sweep. Far lines: dimmer and softened.
-                        // Distant lines recede a little more (no extra glow/blur layers: they read as outlines).
-                        let main_alpha = if !active && dist >= 2 { a * 0.8 } else { a };
-                        // While a note is held, that word is drawn separately (bigger, glowing) on top.
-                        let lift = active && held > 0.02;
-                        let job = if active {
-                            // (egui merges same-coloured letters into one section, so hide by letter.)
-                            let hide = if lift { sw.word } else { (0, 0) };
-                            sweep_job_hiding(&line.text, font.clone(), lh, base, a, sung, wrap_w, hide)
-                        } else {
-                            plain_job(&line.text, font.clone(), lh, with_alpha(base, main_alpha), wrap_w)
-                        };
+                        // Like Spicy Lyrics: every line is translucent white, and lines further from the
+                        // sung one are softly out of focus. The sung line lights up word by word (drawn
+                        // on top; its label stays for clicking and selecting).
+                        let blur = if anim && !active { (dist as f32 * 0.9).min(4.0) * size / 40.0 } else { 0.0 };
+                        let crisp = if active { 0.0 } else { a * (1.0 - (blur / (4.0 * size / 40.0)) * 0.4) };
                         let fx = ui.painter().add(egui::Shape::Noop);
-                        let galley = ui.painter().layout_job(job.clone());
+                        let galley = ui.painter().layout_job(plain_job(&line.text, font, lh, with_alpha(base, crisp), wrap_w));
                         let r = ui.add(egui::Label::new(galley.clone()).selectable(true).sense(Sense::click()));
                         let mut shapes = Vec::new();
-                        if active && app.s.animations {
-                            let rects = glyph_rects(&galley, r.rect.min);
-                            let n = rects.len();
-                            // A soft light that follows the letter being sung.
-                            if sung > 0.0 && (sung as usize) < n {
-                                let gr = rects[sung as usize];
-                                shapes.push(theme::radial_blob_shape(gr.center(), size * (0.85 + 0.5 * held), with_alpha(base, (0.22 + 0.25 * held) * a)));
+                        if blur > 0.3 {
+                            for k in 0..6 {
+                                let off = Vec2::angled(k as f32 * std::f32::consts::TAU / 6.0 + 0.4) * blur;
+                                shapes.push(egui::epaint::TextShape::new(r.rect.min + off, galley.clone(), base).with_override_text_color(with_alpha(base, a * 0.11)).into());
                             }
-                            if lift && sw.word.0 < n {
-                                // The held word: bigger, breathing, with a glow behind it.
-                                let wr = rects[sw.word.0..sw.word.1.min(n)].iter().fold(Rect::NOTHING, |acc, r| acc.union(*r));
-                                let breathe = 0.5 + 0.5 * (now_t as f32 * 5.0).sin();
-                                let scale = 1.0 + held * (0.05 + 0.04 * breathe);
-                                shapes.push(theme::radial_blob_shape(wr.center(), wr.width() * 0.6 + size * 0.7, with_alpha(base, 0.32 * held * a)));
-                                let word: String = line.text.chars().skip(sw.word.0).take(sw.word.1 - sw.word.0).collect();
-                                let big = theme::black((size * scale).round());
-                                let local = sung - sw.word.0 as f32;
-                                let wg = ui.painter().layout_job(sweep_job(&word, big.clone(), size * scale * 1.16, base, a, local, f32::INFINITY));
-                                // Grow from the word's left edge (rightward and both up and down), so the space before it stays.
-                                let at = Pos2::new(wr.left(), wr.center().y - wg.size().y / 2.0);
-                                // A gentle bloom, then the word itself, above the line.
-                                let bloom = ui.painter().layout_job(sweep_job_dim(&word, big, size * scale * 1.16, base, 0.18 * held * a, local, f32::INFINITY, 0.0));
-                                let top = ui.painter().clone();
-                                for k in 0..6 {
-                                    let off = Vec2::angled(k as f32 * std::f32::consts::TAU / 6.0) * (2.0 + 3.0 * held);
-                                    top.galley(at + off, bloom.clone(), base);
-                                }
-                                top.galley(at, wg, base);
-                                app.wants_fast = true;
-                            }
+                        }
+                        if active {
+                            paint_sung_line(ui, &galley, r.rect.min, &line.text, &sw, size, a, if anim { fade } else { 0.0 });
                         }
                         if r.hovered() {
                             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
@@ -795,22 +768,6 @@ fn sweep_job(text: &str, font: egui::FontId, line_height: f32, base: Color32, al
     sweep_job_dim(text, font, line_height, base, alpha, sung, wrap, 0.62)
 }
 
-/// Like `sweep_job`, with the characters in `hide` drawn invisible (a held word drawn on top).
-#[allow(clippy::too_many_arguments)]
-fn sweep_job_hiding(text: &str, font: egui::FontId, line_height: f32, base: Color32, alpha: f32, sung: f32, wrap: f32, hide: (usize, usize)) -> egui::text::LayoutJob {
-    let mut job = egui::text::LayoutJob::default();
-    job.wrap.max_width = wrap;
-    let dim = with_alpha(base, 0.62 * alpha);
-    let lit = with_alpha(base, alpha);
-    let mut buf = [0u8; 4];
-    for (ci, ch) in text.chars().enumerate() {
-        let f = ((sung - ci as f32) / 3.0 + 0.5).clamp(0.0, 1.0);
-        let color = if (hide.0..hide.1).contains(&ci) { Color32::TRANSPARENT } else { theme::lerp_color(dim, lit, f * f * (3.0 - 2.0 * f)) };
-        job.append(ch.encode_utf8(&mut buf), 0.0, egui::TextFormat { font_id: font.clone(), color, line_height: Some(line_height), ..Default::default() });
-    }
-    job
-}
-
 /// `dim` is the brightness of not-yet-sung characters (0 = invisible, used for the glow layer).
 #[allow(clippy::too_many_arguments)]
 fn sweep_job_dim(text: &str, font: egui::FontId, line_height: f32, base: Color32, alpha: f32, sung: f32, wrap: f32, dim: f32) -> egui::text::LayoutJob {
@@ -825,6 +782,115 @@ fn sweep_job_dim(text: &str, font: egui::FontId, line_height: f32, base: Color32
         job.append(ch.encode_utf8(&mut buf), 0.0, egui::TextFormat { font_id: font.clone(), color, line_height: Some(line_height), ..Default::default() });
     }
     job
+}
+
+// Spicy Lyrics' word animation, as a word goes from unsung (0) to sung (1): it starts a touch
+// small and low, swells and lifts as it's sung, then settles; its glow comes in fast and fades.
+const WORD_SCALE: [(f32, f32); 3] = [(0.0, 0.95), (0.7, 1.04), (1.0, 1.0)];
+const WORD_LIFT: [(f32, f32); 3] = [(0.0, 0.01), (0.9, -1.0 / 60.0), (1.0, 0.0)]; // em, down is +
+const WORD_GLOW: [(f32, f32); 4] = [(0.0, 0.0), (0.15, 1.0), (0.6, 1.0), (1.0, 0.0)];
+
+/// Smoothly interpolated keyframes.
+fn keyframes(keys: &[(f32, f32)], t: f32) -> f32 {
+    for w in keys.windows(2) {
+        if t <= w[1].0 {
+            let k = ((t - w[0].0) / (w[1].0 - w[0].0)).clamp(0.0, 1.0);
+            return w[0].1 + (w[1].1 - w[0].1) * k * k * (3.0 - 2.0 * k);
+        }
+    }
+    keys.last().map_or(0.0, |k| k.1)
+}
+
+/// Font sizes in half-pixel steps: each size egui sees gets its own glyphs, so free-running
+/// sizes would keep adding to the font atlas.
+fn step_size(px: f32) -> f32 {
+    (px * 2.0).round() / 2.0
+}
+
+/// The sung line, word by word: a soft-edged fill of light, a swell and lift, and a glow. A held
+/// note swells letter by letter around the one being sung. `enter` eases the effect in as the
+/// line becomes the sung one.
+#[allow(clippy::too_many_arguments)]
+fn paint_sung_line(ui: &Ui, galley: &egui::Galley, origin: Pos2, text: &str, sw: &Sweep, size: f32, a: f32, enter: f32) {
+    let painter = ui.painter();
+    let chars: Vec<char> = text.chars().collect();
+    let rects = glyph_rects(galley, origin);
+    if rects.len() != chars.len() {
+        // Text egui shapes differently from its characters: light the line as one sweep.
+        let g = painter.layout_job(sweep_job(text, theme::bold(size), size * 1.18, Color32::WHITE, a, sw.sung, galley.job.wrap.max_width));
+        painter.galley(origin, g, Color32::WHITE);
+        return;
+    }
+    let mut i = 0;
+    while i < chars.len() {
+        if chars[i].is_whitespace() {
+            i += 1;
+            continue;
+        }
+        // A word, split where it wraps onto the next row (only words longer than a row do).
+        let s = i;
+        while i < chars.len() && !chars[i].is_whitespace() && (rects[i].top() - rects[s].top()).abs() < 1.0 {
+            i += 1;
+        }
+        let word: String = chars[s..i].iter().collect();
+        let wr = rects[s..i].iter().fold(Rect::NOTHING, |acc, r| acc.union(*r));
+        let p = ((sw.sung - s as f32) / (i - s) as f32).clamp(0.0, 1.0);
+        let held = if (sw.word.0..sw.word.1).contains(&s) { sw.held * enter } else { 0.0 };
+        if held > 0.04 {
+            for (k, ch) in word.chars().enumerate() {
+                let local = sw.sung - s as f32;
+                let d = (k as f32 + 0.5 - local).abs();
+                let near = 1.0 / (1.0 + d.powf(2.8));
+                let fill = (sw.sung - (s + k) as f32).clamp(0.0, 1.0);
+                let scale = 1.0 + 0.16 * held * near;
+                let lift = -size * (1.0 / 56.0 + 0.04 * near) * held;
+                paint_glyphs(painter, &ch.to_string(), rects[s + k].center() + Vec2::new(0.0, lift), size * scale, fill, held / (1.0 + 0.9 * d), size, a);
+            }
+        } else {
+            let scale = 1.0 + (keyframes(&WORD_SCALE, p) - 1.0) * enter;
+            let lift = keyframes(&WORD_LIFT, p) * size * enter;
+            paint_glyphs(painter, &word, wr.center() + Vec2::new(0.0, lift), size * scale, p, keyframes(&WORD_GLOW, p) * enter, size, a);
+        }
+    }
+}
+
+/// `text` centred at `center`, lit from the left up to `fill` (0..=1) with a soft edge, and a
+/// glow behind it of strength `glow`.
+#[allow(clippy::too_many_arguments)]
+fn paint_glyphs(painter: &egui::Painter, text: &str, center: Pos2, px: f32, fill: f32, glow: f32, size: f32, a: f32) {
+    let white = Color32::WHITE;
+    let g = painter.layout_no_wrap(text.to_string(), theme::bold(step_size(px)), white);
+    let pos = center - g.size() / 2.0;
+    let gr = Rect::from_min_size(pos, g.size());
+    if glow > 0.02 {
+        painter.add(theme::radial_blob_shape(gr.center(), gr.width() * 0.55 + size * 0.55, with_alpha(white, 0.14 * glow * a)));
+        for k in 0..6 {
+            let off = Vec2::angled(k as f32 * std::f32::consts::TAU / 6.0) * size * (0.04 + 0.05 * glow);
+            painter.add(egui::epaint::TextShape::new(pos + off, g.clone(), white).with_override_text_color(with_alpha(white, 0.09 * glow * a)));
+        }
+    }
+    let (lit, dim) = (a, a * 0.45);
+    let band = |x0: f32, x1: f32, alpha: f32| {
+        if x1 > x0 {
+            let clip = Rect::from_x_y_ranges(x0..=x1, gr.expand(size * 0.3).y_range()).intersect(painter.clip_rect());
+            painter.with_clip_rect(clip).add(egui::epaint::TextShape::new(pos, g.clone(), white).with_override_text_color(with_alpha(white, alpha)));
+        }
+    };
+    if fill <= 0.0 {
+        return band(gr.left() - 2.0, gr.right() + 2.0, dim);
+    }
+    if fill >= 1.0 {
+        return band(gr.left() - 2.0, gr.right() + 2.0, lit);
+    }
+    // The edge travels from just before the word to just after it.
+    let edge = (gr.width() * 0.3).max(size * 0.3);
+    let x = gr.left() - edge / 2.0 + fill * (gr.width() + edge);
+    band(gr.left() - 2.0, x - edge / 2.0, lit);
+    for k in 0..4 {
+        let f = (k as f32 + 0.5) / 4.0;
+        band(x - edge / 2.0 + edge * k as f32 / 4.0, x - edge / 2.0 + edge * (k + 1) as f32 / 4.0, lit + (dim - lit) * f);
+    }
+    band(x + edge / 2.0, gr.right() + 2.0, dim);
 }
 
 /// Three dots that fill in turn as an instrumental break progresses, breathing while active.
@@ -981,6 +1047,41 @@ pub fn device_list(app: &mut App, ui: &mut Ui) {
 pub fn backdrop(app: &mut App, ui: &Ui, rect: Rect) {
     let pal = app.pal;
     let ctx = ui.ctx().clone();
+    // The cover itself, blurred and slowly flowing (like Spicy Lyrics). Until it's ready, or
+    // with cover colours off, the colour glows below stand in.
+    let cover = app.player.item().and_then(|t| t.image(300).map(str::to_owned)).filter(|_| app.s.dynamic_colors);
+    if let Some(url) = cover
+        && app.cover_background(&ctx, &url) {
+            let p = ui.painter().with_clip_rect(rect);
+            if app.s.animations && app.player.is_playing() && ui.input(|i| i.viewport().focused.unwrap_or(true)) {
+                app.drift += ui.input(|i| i.stable_dt).min(0.1);
+                app.wants_ambient = true;
+            }
+            let t = app.drift;
+            let now = ui.input(|i| i.time);
+            p.rect_filled(rect, 0, Color32::BLACK);
+            let fade = match &app.cover_bg_prev {
+                Some((prev, at)) => {
+                    let k = if app.s.animations { ((now - at) / 1.0).clamp(0.0, 1.0) as f32 } else { 1.0 };
+                    if k < 1.0 {
+                        cover_flow(&p, rect, prev.id(), t, 1.0);
+                        app.wants_anim = true;
+                    }
+                    k
+                }
+                None => 1.0,
+            };
+            if fade >= 1.0 {
+                app.cover_bg_prev = None;
+            }
+            if let Some((_, tex)) = &app.cover_bg {
+                cover_flow(&p, rect, tex.id(), t, fade);
+            }
+            // Darker overall and a little more at the bottom, so white text always reads.
+            p.rect_filled(rect, 0, Color32::from_black_alpha(92));
+            theme::gradient_rect(&p, rect, Color32::from_black_alpha(10), Color32::from_black_alpha(90), Vec2::new(0.0, 1.0));
+            return;
+        }
     let target: Vec<Color32> = app
         .player
         .item()
@@ -1025,6 +1126,45 @@ pub fn backdrop(app: &mut App, ui: &Ui, rect: Rect) {
     }
     // A gentle vignette keeps text crisp on bright covers.
     theme::gradient_rect(p, rect, Color32::from_black_alpha(40), Color32::from_black_alpha(110), Vec2::new(0.0, 1.0));
+}
+
+/// Two layers of the blurred cover on a gently warped grid, turning slowly against each other,
+/// so the colours flow like liquid. A few hundred vertices: next to nothing to draw.
+fn cover_flow(p: &egui::Painter, rect: Rect, tex: egui::TextureId, t: f32, alpha: f32) {
+    for (zoom, spin, phase, a) in [(0.58f32, 0.030f32, 0.0f32, 1.0f32), (0.46, -0.045, 1.7, 0.55)] {
+        p.add(egui::Shape::mesh(warped_cover_mesh(rect, tex, t, zoom, spin, phase, alpha * a)));
+    }
+}
+
+fn warped_cover_mesh(rect: Rect, tex: egui::TextureId, t: f32, zoom: f32, spin: f32, phase: f32, alpha: f32) -> egui::Mesh {
+    use std::f32::consts::TAU;
+    let (nx, ny) = (16usize, 12usize);
+    let a = (alpha.clamp(0.0, 1.0) * 255.0) as u8;
+    let tint = Color32::from_rgba_premultiplied(a, a, a, a);
+    // Cover the view without squashing the cover: the longer side spans `zoom` of it.
+    let aspect = rect.width() / rect.height().max(1.0);
+    let (sx, sy) = if aspect >= 1.0 { (zoom, zoom / aspect) } else { (zoom * aspect, zoom) };
+    let (sin, cos) = (t * spin + phase).sin_cos();
+    let mut mesh = egui::Mesh::with_texture(tex);
+    for j in 0..=ny {
+        for i in 0..=nx {
+            let (u, v) = (i as f32 / nx as f32, j as f32 / ny as f32);
+            let (mut x, mut y) = ((u - 0.5) * sx, (v - 0.5) * sy);
+            // A slow liquid warp, then the layer's turn. Stays inside the cover (|x|,|y| < 0.5).
+            x += 0.05 * (TAU * (y * 1.3 + t * 0.045 + phase)).sin();
+            y += 0.05 * (TAU * (x * 1.1 - t * 0.035 + phase * 0.6)).sin();
+            let uv = Pos2::new(0.5 + x * cos - y * sin, 0.5 + x * sin + y * cos);
+            mesh.vertices.push(egui::epaint::Vertex { pos: rect.lerp_inside(Vec2::new(u, v)), uv, color: tint });
+        }
+    }
+    let w = (nx + 1) as u32;
+    for j in 0..ny as u32 {
+        for i in 0..nx as u32 {
+            let k = j * w + i;
+            mesh.indices.extend_from_slice(&[k, k + 1, k + w, k + 1, k + w + 1, k + w]);
+        }
+    }
+    mesh
 }
 
 pub fn overlay(app: &mut App, ui: &mut Ui) {
@@ -1102,6 +1242,9 @@ fn full_screen(app: &mut App, ui: &mut Ui, rect: Rect) {
 
     let body = Rect::from_min_max(rect.min + Vec2::new(0.0, 76.0), rect.max - Vec2::new(0.0, 28.0));
     let track = app.player.item().cloned();
+    if rect.width() < 700.0 {
+        return phone_full_screen(app, ui, body, track.as_ref());
+    }
     let with_lyrics = !app.overlay_hide_lyrics && app.s.lyrics_enabled && track.as_ref().is_some_and(|t| !t.is_episode()) && rect.width() > 900.0;
     // Columns ease between "cover only, centred" and "cover beside lyrics".
     let split = ui.ctx().animate_bool_with_time(Id::unique("fs_split"), with_lyrics, if app.s.animations { 0.4 } else { 0.0 });
@@ -1122,10 +1265,30 @@ fn full_screen(app: &mut App, ui: &mut Ui, rect: Rect) {
     }
 }
 
+/// A phone: with lyrics, a small cover and title on top, the lyrics in the middle and the
+/// controls at the bottom; without them, the big cover.
+fn phone_full_screen(app: &mut App, ui: &mut Ui, body: Rect, track: Option<&Track>) {
+    let lyrics_on = !app.overlay_hide_lyrics && app.s.lyrics_enabled && track.is_some_and(|t| !t.is_episode());
+    let Some(t) = track.filter(|_| lyrics_on) else {
+        return player_column(app, ui, body.shrink2(Vec2::new(20.0, 0.0)), track);
+    };
+    let pad = 20.0;
+    let head = Rect::from_min_size(body.min + Vec2::new(pad, 0.0), Vec2::new(body.width() - 2.0 * pad, 60.0));
+    paint_art(app, ui, Rect::from_min_size(head.min, Vec2::splat(56.0)), t.image(300), 8, icon::MUSIC_NOTES);
+    let mut h = ui.new_child(UiBuilder::new().max_rect(Rect::from_min_max(head.min + Vec2::new(70.0, 6.0), head.max)).layout(Layout::top_down(Align::Min)));
+    h.add(egui::Label::new(RichText::new(&t.name).font(theme::bold(18.0)).color(Color32::WHITE)).truncate());
+    h.add(egui::Label::new(RichText::new(t.artist_line()).font(theme::medium(14.0)).color(with_alpha(Color32::WHITE, 0.7))).truncate());
+    let controls = Rect::from_min_max(Pos2::new(body.left() + pad, body.bottom() - 120.0), Pos2::new(body.right() - pad, body.bottom()));
+    track_controls(app, ui, controls, t, false);
+    let mid = Rect::from_min_max(Pos2::new(body.left() + pad, head.bottom() + 10.0), Pos2::new(body.right() - pad, controls.top() - 6.0));
+    let mut r = ui.new_child(UiBuilder::new().max_rect(mid).layout(Layout::top_down(Align::Min)));
+    r.set_clip_rect(mid.expand2(Vec2::new(pad, 0.0)));
+    lyrics_view(app, &mut r, true);
+}
+
 /// Cover, progress, title, artists and transport, stacked and vertically centred.
 fn player_column(app: &mut App, ui: &mut Ui, col: Rect, track: Option<&Track>) {
     let pal = app.pal;
-    let white = Color32::WHITE;
     let Some(t) = track else {
         let mut c = ui.new_child(UiBuilder::new().max_rect(col).layout(Layout::top_down(Align::Center)));
         c.add_space(col.height() * 0.3);
@@ -1143,7 +1306,14 @@ fn player_column(app: &mut App, ui: &mut Ui, col: Rect, track: Option<&Track>) {
     }
     paint_art(app, ui, art_rect, t.image(640), app.s.art_corners.radius(art) + 4, icon::MUSIC_NOTES);
 
-    let mut c = ui.new_child(UiBuilder::new().max_rect(Rect::from_min_max(Pos2::new(art_rect.left(), art_rect.bottom() + 22.0), Pos2::new(art_rect.right(), col.bottom()))).layout(Layout::top_down(Align::Center)));
+    track_controls(app, ui, Rect::from_min_max(Pos2::new(art_rect.left(), art_rect.bottom() + 22.0), Pos2::new(art_rect.right(), col.bottom())), t, true);
+}
+
+/// Progress, (title and artists,) and the transport row, centred in `area`.
+fn track_controls(app: &mut App, ui: &mut Ui, area: Rect, t: &Track, show_title: bool) {
+    let pal = app.pal;
+    let white = Color32::WHITE;
+    let mut c = ui.new_child(UiBuilder::new().max_rect(area).layout(Layout::top_down(Align::Center)));
     // Progress
     let dur = app.player.duration_ms();
     let prog = app.player.progress_ms();
@@ -1160,29 +1330,31 @@ fn player_column(app: &mut App, ui: &mut Ui, col: Rect, track: Option<&Track>) {
         ui.label(RichText::new(fmt_ms(dur)).font(theme::medium(12.0)).color(with_alpha(white, 0.7)));
     });
     c.add_space(14.0);
-    c.add(egui::Label::new(RichText::new(&t.name).font(theme::black(30.0)).color(white)).truncate());
-    c.horizontal(|ui| {
-        // Centre the artist links under the title.
-        let names = t.artist_line();
-        let w = ui.painter().layout_no_wrap(names.clone(), theme::medium(18.0), white).size().x.min(ui.available_width());
-        ui.add_space(((ui.available_width() - w) / 2.0).max(0.0));
-        ui.spacing_mut().item_spacing.x = 0.0;
-        if t.artists.is_empty() {
-            ui.label(RichText::new(names).font(theme::medium(18.0)).color(with_alpha(white, 0.72)));
-        }
-        for (i, a) in t.artists.iter().enumerate() {
-            if i > 0 {
-                ui.label(RichText::new(", ").font(theme::medium(18.0)).color(with_alpha(white, 0.72)));
+    if show_title {
+        c.add(egui::Label::new(RichText::new(&t.name).font(theme::black(30.0)).color(white)).truncate());
+        c.horizontal(|ui| {
+            // Centre the artist links under the title.
+            let names = t.artist_line();
+            let w = ui.painter().layout_no_wrap(names.clone(), theme::medium(18.0), white).size().x.min(ui.available_width());
+            ui.add_space(((ui.available_width() - w) / 2.0).max(0.0));
+            ui.spacing_mut().item_spacing.x = 0.0;
+            if t.artists.is_empty() {
+                ui.label(RichText::new(names).font(theme::medium(18.0)).color(with_alpha(white, 0.72)));
             }
-            if link_label(ui, &pal, &a.name, theme::medium(18.0), with_alpha(white, 0.72)).clicked() && !a.id.is_empty() {
-                app.act(Action::Nav(Route::Artist(a.id.clone())));
+            for (i, a) in t.artists.iter().enumerate() {
+                if i > 0 {
+                    ui.label(RichText::new(", ").font(theme::medium(18.0)).color(with_alpha(white, 0.72)));
+                }
+                if link_label(ui, &pal, &a.name, theme::medium(18.0), with_alpha(white, 0.72)).clicked() && !a.id.is_empty() {
+                    app.act(Action::Nav(Route::Artist(a.id.clone())));
+                }
             }
-        }
-    });
-    c.add_space(18.0);
+        });
+        c.add_space(18.0);
+    }
     // Controls on one centre line in a fixed row: icon buttons are size+14 wide, heart size+8.
     let row_w = 34.0 + 38.0 + 52.0 + 38.0 + 34.0 + 28.0 + 5.0 * 12.0;
-    let row = Rect::from_center_size(Pos2::new(art_rect.center().x, c.cursor().top() + 28.0), Vec2::new(row_w, 56.0));
+    let row = Rect::from_center_size(Pos2::new(area.center().x, c.cursor().top() + 28.0), Vec2::new(row_w, 56.0));
     let mut r = c.new_child(UiBuilder::new().max_rect(row).layout(Layout::left_to_right(Align::Center)));
     let ui = &mut r;
     ui.spacing_mut().item_spacing.x = 12.0;

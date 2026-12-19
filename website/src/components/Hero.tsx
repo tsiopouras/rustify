@@ -123,8 +123,9 @@ export default function Hero() {
 
       {/* Footer bar */}
       <motion.div
+        className="hidden md:flex"
         initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={{ duration: 0.8, delay: 0.8, ease: 'easeOut' }}
-        style={{ position: 'absolute', bottom: 0, left: 0, right: 0, zIndex: 10, display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '0 clamp(18px, 4vw, 40px) 26px', gap: '16px' }}
+        style={{ position: 'absolute', bottom: 0, left: 0, right: 0, zIndex: 10, alignItems: 'center', justifyContent: 'space-between', padding: '0 clamp(18px, 4vw, 40px) 26px', gap: '16px' }}
       >
         {/* Left */}
         <div style={{ display: 'flex', alignItems: 'center', gap: '20px' }}>

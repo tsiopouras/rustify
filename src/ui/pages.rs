@@ -236,11 +236,16 @@ fn now_playing_hero(app: &mut App, ui: &mut Ui) {
         if play_button(ui, &pal, 40.0, app.player.shown_playing(), app.player.play_pending()).clicked() {
             app.act(Action::TogglePlay);
         }
-        if pill(ui, &pal, &format!("{}  Full screen", icon::ARROWS_OUT), false).clicked() {
+        // A phone has no side panel: Lyrics opens the full-screen player instead.
+        if !app.phone && pill(ui, &pal, &format!("{}  Full screen", icon::ARROWS_OUT), false).clicked() {
             app.act(Action::SetOverlay(Overlay::NowPlaying));
         }
         if pill(ui, &pal, &format!("{}  Lyrics", icon::MICROPHONE_STAGE), false).clicked() {
-            app.side = Side::Lyrics;
+            if app.phone {
+                app.act(Action::SetOverlay(Overlay::Lyrics));
+            } else {
+                app.side = Side::Lyrics;
+            }
         }
     });
     ui.add_space(14.0);

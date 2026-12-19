@@ -467,6 +467,50 @@ impl BytesLoader for ArtLoader {
 }
 
 /// Average "vibrant" colour of an image, for album-tinted backgrounds.
+/// The lyrics background: the cover shrunk to 48×48, colour-boosted and heavily blurred.
+/// Drawn stretched over the whole view (with smooth filtering), it is a soft wash of the
+/// cover's own colours, like Spicy Lyrics' background, for a few kilobytes of memory.
+pub fn blurred_cover(bytes: &[u8]) -> Option<(usize, Vec<u8>)> {
+    const N: usize = 48;
+    let img = image::load_from_memory(bytes).ok()?.resize_exact(N as u32, N as u32, image::imageops::FilterType::Triangle).to_rgb8();
+    let mut px: Vec<[f32; 3]> = img
+        .pixels()
+        .map(|p| {
+            let [r, g, b] = p.0.map(|c| c as f32);
+            let l = 0.299 * r + 0.587 * g + 0.114 * b;
+            // Saturate ×1.7 around the pixel's own brightness.
+            [r, g, b].map(|c| (l + (c - l) * 1.7).clamp(0.0, 255.0))
+        })
+        .collect();
+    blur_box(&mut px, N, 4, 3);
+    Some((N, px.iter().flat_map(|p| p.map(|c| c.round() as u8)).collect()))
+}
+
+/// Box blur, `passes` times (three passes ≈ a gaussian), clamped at the edges.
+fn blur_box(px: &mut [[f32; 3]], n: usize, radius: usize, passes: usize) {
+    let mut tmp = px.to_vec();
+    let w = (2 * radius + 1) as f32;
+    for _ in 0..passes {
+        for horizontal in [true, false] {
+            for a in 0..n {
+                for b in 0..n {
+                    let mut acc = [0.0f32; 3];
+                    for k in 0..=2 * radius {
+                        let c = (b + k).saturating_sub(radius).min(n - 1);
+                        let i = if horizontal { a * n + c } else { c * n + a };
+                        for (s, v) in acc.iter_mut().zip(px[i]) {
+                            *s += v;
+                        }
+                    }
+                    let o = if horizontal { a * n + b } else { b * n + a };
+                    tmp[o] = acc.map(|s| s / w);
+                }
+            }
+            px.copy_from_slice(&tmp);
+        }
+    }
+}
+
 pub fn dominant_color(bytes: &[u8]) -> Option<[u8; 3]> {
     let img = image::load_from_memory(bytes).ok()?.thumbnail(32, 32).to_rgb8();
     let (mut r, mut g, mut b, mut w) = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
@@ -549,6 +593,22 @@ fn dist2(a: &[f32; 3], b: &[f32; 3]) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn blurred_cover_is_small_and_smooth() {
+        // A sharp black/white split becomes a soft ramp.
+        let mut img = image::RgbImage::new(96, 96);
+        for (x, _, p) in img.enumerate_pixels_mut() {
+            *p = image::Rgb(if x < 48 { [0, 0, 0] } else { [255, 255, 255] });
+        }
+        let mut png = Vec::new();
+        image::DynamicImage::ImageRgb8(img).write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).unwrap();
+        let (n, rgb) = blurred_cover(&png).unwrap();
+        assert_eq!((n, rgb.len()), (48, 48 * 48 * 3));
+        let row: Vec<u8> = (0..48).map(|x| rgb[(24 * 48 + x) * 3]).collect();
+        assert!(row[0] < 30 && row[47] > 225, "ends keep their colour: {row:?}");
+        assert!(row[24] > 60 && row[24] < 195, "the edge is soft: {row:?}");
+    }
 
     #[test]
     fn host_parsing() {

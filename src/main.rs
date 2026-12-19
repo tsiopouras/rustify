@@ -44,7 +44,7 @@ fn main() -> eframe::Result {
             .with_title("Rustify")
             .with_app_id("rustify")
             .with_inner_size([1320.0, 840.0])
-            .with_min_inner_size([940.0, 600.0])
+            .with_min_inner_size(if app::phone_test() { [320.0, 480.0] } else { [940.0, 600.0] })
             // Rustify draws its own title bar.
             .with_decorations(false)
             .with_icon(icon()),

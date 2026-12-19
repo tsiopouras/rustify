@@ -175,6 +175,17 @@ mod engine {
             self.events.try_iter().collect()
         }
 
+        /// Low while paused (Edge trims its caches); normal while music plays, so sound is never affected.
+        pub fn set_low_memory(&self, low: bool) {
+            use webview2_com::Microsoft::Web::WebView2::Win32::{ICoreWebView2_19, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL};
+            use windows::core::Interface;
+            use wry::WebViewExtWindows;
+            if let Ok(v) = self.view.webview().cast::<ICoreWebView2_19>() {
+                let level = if low { COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW } else { COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL };
+                let _ = unsafe { v.SetMemoryUsageTargetLevel(level) };
+            }
+        }
+
         pub fn set_volume(&self, percent: u32) {
             let _ = self.view.evaluate_script(&format!("window.rustifyPlayer && window.rustifyPlayer.setVolume({})", percent.min(100) as f32 / 100.0));
         }

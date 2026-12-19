@@ -68,6 +68,17 @@ pub fn settings(app: &mut App, ui: &mut Ui) {
     let pal = app.pal;
     app.page_tint = Some(pal.surface_hover);
     page_title(ui, &pal, "Settings", "Every option here changes how Rustify behaves, right away.");
+    if app.phone {
+        // Pages the phone's tabs don't have.
+        ui.horizontal_wrapped(|ui| {
+            for (label, route) in [("Your Top", Route::Top), ("Rustify Shield", Route::Shield), ("About Rustify", Route::About)] {
+                if pill(ui, &pal, label, false).clicked() {
+                    app.act(Action::Nav(route));
+                }
+            }
+        });
+        ui.add_space(14.0);
+    }
 
     // Music source
     section(ui, &pal, icon::MUSIC_NOTES, "Music source", |ui| {

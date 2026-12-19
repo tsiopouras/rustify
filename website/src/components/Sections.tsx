@@ -49,7 +49,7 @@ function Showcase() {
   const scale = useTransform(scrollYProgress, [0, 1], [0.84, 1])
   const glow = useTransform(scrollYProgress, [0, 1], [0, 1])
   return (
-    <section style={{ position: 'relative', overflow: 'hidden', padding: '140px 24px 80px', background: 'linear-gradient(to bottom, #000 0%, #04070f 100%)' }}>
+    <section style={{ position: 'relative', overflow: 'hidden', padding: 'clamp(96px, 14vw, 140px) 20px clamp(48px, 8vw, 80px)', background: 'linear-gradient(to bottom, #000 0%, #04070f 100%)' }}>
       <Head kicker="The player" light="Not a browser." bold="A real app." sub="Your playlists, Liked Songs, albums, artists and podcasts, exactly as they are on Spotify. Drawn natively by Rust, not by a hidden copy of Chrome." />
       <div ref={ref} style={{ perspective: '1600px', maxWidth: '1120px', margin: '70px auto 0' }}>
         <motion.div style={{ rotateX, scale, transformOrigin: '50% 100%', position: 'relative' }}>
@@ -107,7 +107,7 @@ function Stat({ value, suffix, title, rustify, delay }: { value: number; suffix:
 
 function Performance() {
   return (
-    <section id="performance" style={{ position: 'relative', padding: '120px 24px', background: '#04070f', overflow: 'hidden' }}>
+    <section id="performance" style={{ position: 'relative', padding: 'clamp(72px, 12vw, 120px) 20px', background: '#04070f', overflow: 'hidden' }}>
       <div aria-hidden="true" style={{ position: 'absolute', left: '50%', top: '30%', width: '1100px', height: '700px', transform: 'translateX(-50%)', background: 'radial-gradient(ellipse, rgba(30,107,229,0.16) 0%, transparent 65%)' }} />
       <div style={{ position: 'relative' }}>
         <Head kicker="Performance" light="Less weight." bold="More music." sub="Measured side by side with the official Spotify desktop app on the same Windows PC." />
@@ -128,7 +128,7 @@ function Performance() {
 /* ---------- Features ---------- */
 function Features() {
   return (
-    <section id="features" style={{ position: 'relative', padding: '120px 24px', background: 'linear-gradient(to bottom, #04070f, #000)', overflow: 'hidden' }}>
+    <section id="features" style={{ position: 'relative', padding: 'clamp(72px, 12vw, 120px) 20px', background: 'linear-gradient(to bottom, #04070f, #000)', overflow: 'hidden' }}>
       <Head kicker="Features" light="More than" bold="a new skin" sub="Everything you expect from your Spotify library, plus everything the official app leaves out. Watch it in action." />
       <FeatureTour />
     </section>
@@ -152,23 +152,23 @@ const rows: [string, string, string][] = [
 
 function Compare() {
   return (
-    <section style={{ padding: '40px 24px 120px', background: '#000' }}>
+    <section style={{ padding: '40px 16px clamp(72px, 12vw, 120px)', background: '#000' }}>
       <Head kicker="Side by side" light="Rustify vs." bold="the official app" />
       <Reveal style={{ maxWidth: '980px', margin: '56px auto 0', borderRadius: '24px', border: '1px solid rgba(255,255,255,0.1)', overflow: 'hidden', background: 'rgba(255,255,255,0.025)' }}>
         <div role="table" aria-label="Rustify compared with the official Spotify desktop app">
-          <div role="row" className="grid" style={{ gridTemplateColumns: '1.1fr 1.2fr 1fr', gap: '14px', padding: '18px clamp(14px, 3vw, 26px)', borderBottom: '1px solid rgba(255,255,255,0.1)', fontFamily: sans, fontSize: '11px', letterSpacing: '0.2em', textTransform: 'uppercase', color: 'rgba(255,255,255,0.5)' }}>
-            <span role="columnheader" />
+          <div role="row" className="grid grid-cols-2 md:grid-cols-[1.1fr_1.2fr_1fr]" style={{ gap: '14px', padding: '18px clamp(14px, 3vw, 26px)', borderBottom: '1px solid rgba(255,255,255,0.1)', fontFamily: sans, fontSize: '11px', letterSpacing: '0.2em', textTransform: 'uppercase', color: 'rgba(255,255,255,0.5)' }}>
+            <span role="columnheader" className="hidden md:block" />
             <span role="columnheader" style={{ color: BLUE_LIGHT, fontWeight: 600, display: 'flex', alignItems: 'center', gap: '8px' }}><Logo size={14} id="cmp-logo" /> Rustify</span>
             <span role="columnheader">Spotify desktop</span>
           </div>
           {rows.map(([k, a, b], i) => (
             <motion.div
-              role="row" key={k} className="grid"
+              role="row" key={k} className="grid grid-cols-2 md:grid-cols-[1.1fr_1.2fr_1fr]"
               initial={{ opacity: 0, x: -18 }} whileInView={{ opacity: 1, x: 0 }} viewport={{ once: true, amount: 0.6 }}
               transition={{ duration: 0.6, delay: i * 0.04, ease }}
-              style={{ gridTemplateColumns: '1.1fr 1.2fr 1fr', padding: '16px clamp(14px, 3vw, 26px)', gap: '14px', borderTop: i ? '1px solid rgba(255,255,255,0.05)' : 'none', fontFamily: sans, fontSize: 'clamp(12px, 3.2vw, 14px)', alignItems: 'center' }}
+              style={{ padding: '16px clamp(14px, 3vw, 26px)', columnGap: '14px', rowGap: '6px', borderTop: i ? '1px solid rgba(255,255,255,0.05)' : 'none', fontFamily: sans, fontSize: 'clamp(12px, 3.2vw, 14px)', alignItems: 'center' }}
             >
-              <span role="cell" style={{ color: 'rgba(255,255,255,0.6)' }}>{k}</span>
+              <span role="cell" className="col-span-2 md:col-span-1 max-md:text-[11px] max-md:uppercase max-md:tracking-[0.14em]" style={{ color: 'rgba(255,255,255,0.6)' }}>{k}</span>
               <span role="cell" style={{ color: '#fff', fontWeight: 500 }}>{a}</span>
               <span role="cell" style={{ color: 'rgba(255,255,255,0.42)' }}>{b}</span>
             </motion.div>
@@ -203,7 +203,7 @@ function Spotlight({ kicker, title, text, img, alt, w, h, flip }: { kicker: stri
 
 function Spotlights() {
   return (
-    <section style={{ overflow: 'hidden', padding: '60px 24px 140px', background: 'linear-gradient(to bottom, #000, #04070f)', display: 'grid', gap: '140px' }}>
+    <section style={{ overflow: 'hidden', padding: '60px 20px clamp(80px, 13vw, 140px)', background: 'linear-gradient(to bottom, #000, #04070f)', display: 'grid', gap: 'clamp(80px, 13vw, 140px)' }}>
       <Spotlight kicker="Full screen" title="Lyrics that breathe." img="/shots/fullscreen.png" w={1400} h={860}
         alt="Full-screen lyrics with the sung words lit up over a background in the cover's colours"
         text="Cover, controls and lyrics on one screen. Each word lights up as it's sung, held notes glow and swell, and the background drifts in the colours of the album art. Select any line to copy it." />
@@ -217,7 +217,7 @@ function Spotlights() {
 /* ---------- Download ---------- */
 function Download() {
   return (
-    <section id="download" style={{ position: 'relative', padding: '150px 24px 130px', overflow: 'hidden', textAlign: 'center' }}>
+    <section id="download" style={{ position: 'relative', padding: 'clamp(96px, 14vw, 150px) 20px clamp(110px, 13vw, 130px)', overflow: 'hidden', textAlign: 'center' }}>
       <Aurora dim={0.75} />
       <div style={{ position: 'absolute', inset: 0, background: 'linear-gradient(to bottom, #04070f 0%, rgba(0,0,0,0.25) 30%, rgba(0,0,0,0.35) 70%, #000 100%)' }} />
       <div style={{ position: 'relative', zIndex: 1 }}>
@@ -302,6 +302,8 @@ function SiteFooter() {
       <div style={{ ...small, fontSize: '11px', letterSpacing: '0.16em', textTransform: 'uppercase', textAlign: 'center', marginTop: '56px', color: 'rgba(255,255,255,0.35)' }}>
         Rustify {VERSION} · Music, refined.
       </div>
+      {/* room for the bottom dock on phones */}
+      <div className="md:hidden" style={{ height: 76 }} />
     </footer>
   )
 }

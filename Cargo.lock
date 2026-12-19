@@ -4097,6 +4097,7 @@ dependencies = [
  "souvlaki",
  "ureq",
  "urlencoding",
+ "webview2-com",
  "windows",
  "winresource",
  "wry",

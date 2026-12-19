@@ -14,6 +14,9 @@ use eframe::egui::{
 use egui_phosphor::regular as icon;
 
 pub fn main_layout(app: &mut App, ui: &mut Ui) {
+    if app.phone {
+        return phone_layout(app, ui);
+    }
     let pal = app.pal;
     // The player is a floating dock tinted by the current cover.
     egui::Panel::bottom("player_bar")
@@ -83,6 +86,164 @@ pub fn main_layout(app: &mut App, ui: &mut Ui) {
     modals::show(app, ui.ctx());
 }
 
+// ---------------------------------------------------------------------------------------------
+// Phone: tabs at the bottom, a mini player above them, full-width pages.
+
+fn phone_layout(app: &mut App, ui: &mut Ui) {
+    let pal = app.pal;
+    egui::Panel::bottom("phone_tabs")
+        .exact_size(62.0)
+        .resizable(false)
+        .show_separator_line(false)
+        .frame(Frame::new().fill(pal.sidebar).inner_margin(Margin { left: 4, right: 4, top: 4, bottom: 6 }))
+        .show(ui, |ui| phone_tabs(app, ui));
+    if app.player.item().is_some() {
+        egui::Panel::bottom("phone_mini")
+            .exact_size(70.0)
+            .resizable(false)
+            .show_separator_line(false)
+            .frame(Frame::new().fill(pal.sidebar).inner_margin(Margin { left: 8, right: 8, top: 6, bottom: 2 }))
+            .show(ui, |ui| phone_mini_player(app, ui));
+    }
+    egui::CentralPanel::no_frame().frame(Frame::new().fill(pal.bg)).show(ui, |ui| {
+        let card = ui.max_rect();
+        let mut inner = ui.new_child(UiBuilder::new().max_rect(card).layout(Layout::top_down(Align::Min)));
+        inner.set_clip_rect(card);
+        let target = app.page_tint.unwrap_or(pal.bg);
+        app.page_tint_shown = theme::ease_color(app.page_tint_shown, target, if app.s.animations { 0.12 } else { 1.0 });
+        if app.page_tint_shown != target {
+            app.wants_fast = true;
+        }
+        app.page_tint = None;
+        let wash = Rect::from_min_size(card.min, Vec2::new(card.width(), 300.0));
+        let wash_top = theme::lerp_color(pal.bg, app.page_tint_shown, 0.5);
+        theme::gradient_rect(inner.painter(), wash, wash_top, pal.bg, Vec2::new(0.0, 1.0));
+        app.wash = (wash.top(), wash.height(), wash_top, pal.bg);
+        phone_top_bar(app, &mut inner);
+        banners(app, &mut inner);
+        page(app, &mut inner);
+    });
+    nowplaying::overlay(app, ui);
+    modals::show(app, ui.ctx());
+}
+
+const PHONE_TABS: [(&str, &str, fn() -> Route); 5] = [
+    (icon::HOUSE, "Home", || Route::Home),
+    (icon::MAGNIFYING_GLASS, "Search", || Route::Search),
+    (icon::BOOKS, "Library", || Route::Library),
+    (icon::CHART_LINE_UP, "Stats", || Route::Stats),
+    (icon::GEAR, "Settings", || Route::Settings),
+];
+
+fn phone_tab_of(route: &Route) -> usize {
+    match route {
+        Route::Home => 0,
+        Route::Search => 1,
+        Route::Stats | Route::Top => 3,
+        Route::Settings | Route::Shield | Route::About => 4,
+        _ => 2,
+    }
+}
+
+fn phone_tabs(app: &mut App, ui: &mut Ui) {
+    let pal = app.pal;
+    let full = ui.max_rect();
+    let w = full.width() / PHONE_TABS.len() as f32;
+    let current = phone_tab_of(&app.route);
+    for (i, (glyph, label, route)) in PHONE_TABS.iter().enumerate() {
+        let r = Rect::from_min_size(Pos2::new(full.left() + i as f32 * w, full.top()), Vec2::new(w, full.height()));
+        let resp = ui.interact(r, Id::unique(("phone_tab", i)), Sense::click());
+        let on = i == current;
+        let lit = anim(ui, resp.id.with("on"), on);
+        let color = theme::lerp_color(pal.text_dim, pal.text, lit);
+        if lit > 0.01 {
+            ui.painter().rect_filled(Rect::from_center_size(Pos2::new(r.center().x, r.top() + 15.0), Vec2::new(52.0 * (0.6 + 0.4 * lit), 28.0)), 14, with_alpha(pal.accent_mid(), 0.22 * lit));
+        }
+        let g = if on { egui_phosphor_fill(glyph) } else { glyph.to_string() };
+        ui.painter().text(Pos2::new(r.center().x, r.top() + 15.0), Align2::CENTER_CENTER, g, egui::FontId::proportional(21.0), color);
+        ui.painter().text(Pos2::new(r.center().x, r.top() + 40.0), Align2::CENTER_CENTER, *label, theme::medium(11.0), color);
+        if resp.clicked() {
+            app.act(Action::Nav(route()));
+        }
+    }
+}
+
+/// The filled version of a phosphor glyph, for the selected tab.
+fn egui_phosphor_fill(glyph: &str) -> String {
+    match glyph {
+        g if g == icon::HOUSE => egui_phosphor::fill::HOUSE,
+        g if g == icon::MAGNIFYING_GLASS => egui_phosphor::fill::MAGNIFYING_GLASS,
+        g if g == icon::BOOKS => egui_phosphor::fill::BOOKS,
+        g if g == icon::CHART_LINE_UP => egui_phosphor::fill::CHART_LINE_UP,
+        g if g == icon::GEAR => egui_phosphor::fill::GEAR,
+        g => g,
+    }
+    .to_string()
+}
+
+fn phone_mini_player(app: &mut App, ui: &mut Ui) {
+    let pal = app.pal;
+    let Some(t) = app.player.item().cloned() else { return };
+    let card = ui.max_rect();
+    let glow = theme::lerp_color(pal.surface, app.tint, 0.4);
+    theme::gradient_rounded(ui.ctx(), ui.painter(), card, 12, glow, pal.surface, Vec2::new(1.0, 0.25));
+    // Tap anywhere but the buttons: the full-screen player, with lyrics.
+    let open = ui.interact(card, Id::unique("phone_mini_open"), Sense::click());
+    paint_art(app, ui, Rect::from_min_size(card.min + Vec2::new(8.0, 8.0), Vec2::splat(card.height() - 16.0)), t.image(300), 6, icon::MUSIC_NOTES);
+    let text_left = card.left() + card.height() + 2.0;
+    let buttons_w = 96.0;
+    let mut txt = ui.new_child(UiBuilder::new().max_rect(Rect::from_min_max(Pos2::new(text_left, card.top() + 11.0), Pos2::new(card.right() - buttons_w, card.bottom()))).layout(Layout::top_down(Align::Min)));
+    txt.add(egui::Label::new(RichText::new(&t.name).font(theme::bold(14.0)).color(pal.text)).truncate().selectable(false));
+    txt.add(egui::Label::new(RichText::new(t.artist_line()).font(theme::medium(12.0)).color(pal.text_dim)).truncate().selectable(false));
+    let mut b = ui.new_child(UiBuilder::new().max_rect(Rect::from_min_max(Pos2::new(card.right() - buttons_w, card.top()), card.max - Vec2::new(6.0, 0.0))).layout(Layout::right_to_left(Align::Center)));
+    if icon_button(&mut b, &pal, egui_phosphor::fill::SKIP_FORWARD, 22.0, false, "Next").clicked() {
+        app.act(Action::Next);
+    }
+    if play_button(&mut b, &pal, 38.0, app.player.shown_playing(), app.player.play_pending()).clicked() {
+        app.act(Action::TogglePlay);
+    }
+    // Progress along the bottom edge.
+    let dur = app.player.duration_ms().max(1) as f32;
+    let f = (app.player.progress_ms() as f32 / dur).clamp(0.0, 1.0);
+    let line = Rect::from_min_size(Pos2::new(card.left() + 10.0, card.bottom() - 3.0), Vec2::new((card.width() - 20.0) * f, 2.0));
+    ui.painter().rect_filled(Rect::from_min_size(line.min, Vec2::new(card.width() - 20.0, 2.0)), 1, with_alpha(pal.text, 0.15));
+    ui.painter().rect_filled(line, 1, pal.text);
+    if open.clicked() {
+        app.act(Action::SetOverlay(Overlay::NowPlaying));
+    }
+}
+
+fn phone_top_bar(app: &mut App, ui: &mut Ui) {
+    let pal = app.pal;
+    Frame::new().inner_margin(Margin { left: 10, right: 10, top: 10, bottom: 6 }).show(ui, |ui| {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            if app.can_back() && nav_arrow(ui, &pal, icon::CARET_LEFT, true, "Back").clicked() {
+                app.act(Action::Back);
+            }
+            if app.route == Route::Search {
+                let id = Id::unique("search_box");
+                let before = app.search_live.clone();
+                let resp = search_field(ui, &pal, &mut app.search_live, "What do you want to play?", (ui.available_width() - 46.0).max(120.0), id);
+                if app.focus_search {
+                    resp.request_focus();
+                    app.focus_search = false;
+                }
+                if app.search_live != before {
+                    app.search_edited = std::time::Instant::now();
+                }
+                if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                    app.search_query = app.search_live.trim().to_string();
+                    let q = app.search_query.clone();
+                    app.s.push_recent_search(&q);
+                    app.dirty = true;
+                }
+            }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| profile_button(app, ui));
+        });
+    });
+}
+
 fn page(app: &mut App, ui: &mut Ui) {
     let t = if app.s.animations { (app.route_at.elapsed().as_secs_f32() / 0.24).min(1.0) } else { 1.0 };
     let eased = 1.0 - (1.0 - t).powi(3);
@@ -97,7 +258,8 @@ fn page(app: &mut App, ui: &mut Ui) {
     }
     scroll
         .show(ui, |ui| {
-            Frame::new().inner_margin(Margin { left: 28, right: 28, top: 4, bottom: 36 }).show(ui, |ui| {
+            let side = if app.phone { 14 } else { 28 };
+            Frame::new().inner_margin(Margin { left: side, right: side, top: 4, bottom: 36 }).show(ui, |ui| {
                 ui.set_opacity(eased);
                 ui.add_space((1.0 - eased) * 14.0);
                 let free = app.free_mode();

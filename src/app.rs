@@ -372,15 +372,27 @@ pub struct App {
     pub volume_input: Option<String>,
     /// Main colours of each cover (for the full-screen backdrop), computed off-thread.
     pub palettes: HashMap<String, Promise<Vec<[u8; 3]>>>,
+    /// Lyrics background: (cover url, blurred cover being made).
+    cover_bg_job: Option<(String, Promise<Option<(usize, Vec<u8>)>>)>,
+    /// Lyrics background shown now, and the one it fades from (with when the fade began).
+    pub cover_bg: Option<(String, egui::TextureHandle)>,
+    pub cover_bg_prev: Option<(egui::TextureHandle, f64)>,
     /// Backdrop colours currently shown, eased toward the playing cover's palette.
     pub backdrop: Vec<Color32>,
     /// Full-screen view: hide the lyrics column and show only the cover.
     pub overlay_hide_lyrics: bool,
     size_checked: bool,
+    /// Phone layout: Android, or a window too narrow for the desktop one.
+    pub phone: bool,
     /// Started with Windows (--minimized).
     start_minimized: bool,
     minimize_sent: bool,
     launched: Instant,
+    minimized_at: Option<Instant>,
+    memory_trimmed: bool,
+    /// The player engine's memory mode, as last set (low only while paused).
+    #[cfg_attr(not(windows), allow(dead_code))]
+    web_low_memory: Option<bool>,
     /// Started with Windows: play the last song once the player is ready.
     resume_pending: bool,
     /// Phase of the moving artwork backdrop (advances only while playing).
@@ -500,12 +512,19 @@ impl App {
             pending_edit_open: None,
             volume_input: None,
             palettes: HashMap::new(),
+            cover_bg_job: None,
+            cover_bg: None,
+            cover_bg_prev: None,
             backdrop: Vec::new(),
             overlay_hide_lyrics: false,
             size_checked: false,
+            phone: cfg!(target_os = "android"),
             start_minimized: std::env::args().any(|a| a == "--minimized"),
             minimize_sent: false,
             launched: Instant::now(),
+            minimized_at: None,
+            memory_trimmed: false,
+            web_low_memory: None,
             resume_pending: std::env::args().any(|a| a == "--minimized"),
             drift: 0.0,
             scroll_to_top: false,
@@ -963,6 +982,7 @@ impl App {
         #[cfg(windows)]
         {
             self.webplayer = None;
+            self.web_low_memory = None;
         }
         self.web_token = None;
         self.web_state = crate::webplayer::WebState::Off;
@@ -1097,6 +1117,7 @@ impl App {
         #[cfg(windows)]
         {
             self.webplayer = None;
+            self.web_low_memory = None;
         }
         crate::player::set_in_app_device(None);
         crate::player::set_in_app_starting(false);
@@ -2011,6 +2032,27 @@ impl App {
     }
 
     /// Main colours of an image (cached; computed off-thread).
+/// Keeps the blurred-cover background in step with `url`; returns true once one is shown.
+    pub fn cover_background(&mut self, ctx: &egui::Context, url: &str) -> bool {
+        if self.cover_bg.as_ref().is_none_or(|(u, _)| u != url) && self.cover_bg_job.as_ref().is_none_or(|(u, _)| u != url) {
+            let (u, shield) = (url.to_string(), self.shield.clone());
+            self.cover_bg_job = Some((url.to_string(), spawn(ctx, move || net::fetch_art(&shield, &u).ok().and_then(|b| net::blurred_cover(&b)))));
+        }
+        if let Some((u, job)) = &self.cover_bg_job
+            && let Some(done) = job.ready() {
+                let u = u.clone();
+                if let Some((n, rgb)) = done {
+                    let img = egui::ColorImage::from_rgb([*n, *n], rgb);
+                    let tex = ctx.load_texture("cover-bg", img, egui::TextureOptions::LINEAR);
+                    let now = ctx.input(|i| i.time);
+                    self.cover_bg_prev = self.cover_bg.take().map(|(_, t)| (t, now));
+                    self.cover_bg = Some((u, tex));
+                }
+                self.cover_bg_job = None;
+            }
+        self.cover_bg.as_ref().is_some_and(|(u, _)| u == url)
+    }
+
     pub fn palette_for(&mut self, ctx: &egui::Context, url: &str) -> Option<Vec<Color32>> {
         if !self.palettes.contains_key(url) {
             if self.palettes.len() > 64 {
@@ -2345,6 +2387,20 @@ pub fn relative_date(iso: &str) -> String {
 /// covers still on screen reload from the disk cache within a frame or two.
 const IMAGE_BUDGET: usize = 16 * 1024 * 1024;
 
+/// Debug builds only: `RUSTIFY_PHONE=1` lets the window shrink to phone size, to try the phone layout.
+pub fn phone_test() -> bool {
+    cfg!(debug_assertions) && std::env::var_os("RUSTIFY_PHONE").is_some()
+}
+
+/// Returns pages the process isn't using to Windows (they come back on demand).
+fn release_memory() {
+    #[cfg(windows)]
+    unsafe {
+        use windows::Win32::System::{ProcessStatus::K32EmptyWorkingSet, Threading::GetCurrentProcess};
+        let _ = K32EmptyWorkingSet(GetCurrentProcess());
+    }
+}
+
 fn trim_image_memory(ctx: &egui::Context) {
     let l = ctx.loaders();
     let used = l.bytes.lock().iter().map(|x| x.byte_size()).sum::<usize>() + l.image.lock().iter().map(|x| x.byte_size()).sum::<usize>();
@@ -2416,7 +2472,7 @@ impl eframe::App for App {
                 let size = ctx.content_rect().size() * ctx.zoom_factor();
                 // Windows parks minimized windows at -32000,-32000; a window saved there is lost.
                 let lost = ctx.input(|i| i.viewport().outer_rect).is_some_and(|r| r.min.x < -10_000.0 || r.min.y < -10_000.0);
-                if size.x < 900.0 || size.y < 560.0 || lost {
+                if (size.x < 900.0 || size.y < 560.0 || lost) && !phone_test() {
                     let full = if lost { size.max(egui::vec2(1320.0, 840.0)) } else { egui::vec2(1320.0, 840.0) };
                     ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(full));
                     if let Some(m) = ctx.input(|i| i.viewport().monitor_size) {
@@ -2436,7 +2492,8 @@ impl eframe::App for App {
         self.wants_fast = false;
         self.wants_ambient = false;
 
-        if !self.mini {
+        self.phone = cfg!(target_os = "android") || ctx.content_rect().width() < 700.0;
+        if !self.mini && !cfg!(target_os = "android") {
             ui::titlebar::show(self, ui);
             ui::titlebar::resize_edges(&ctx);
         }
@@ -2457,7 +2514,31 @@ impl eframe::App for App {
         // animation at all; a minimised one wakes only for playback bookkeeping (media keys and
         // finished commands wake it straight away).
         let (focused, minimized) = ctx.input(|i| (i.viewport().focused.unwrap_or(true), i.viewport().minimized.unwrap_or(false)));
+        // Minimized for a few seconds: drop the artwork and hand unused memory back to Windows.
+        // Everything reloads when the window comes back.
+        match (minimized, self.minimized_at) {
+            (true, None) => self.minimized_at = Some(Instant::now()),
+            (true, Some(t)) if !self.memory_trimmed && t.elapsed() > Duration::from_secs(4) => {
+                self.memory_trimmed = true;
+                ctx.forget_all_images();
+                // Rustify plays Free-mode audio itself: never page that out mid-song.
+                if !(self.free_mode() && self.player.is_playing()) {
+                    release_memory();
+                }
+            }
+            (false, Some(_)) => {
+                self.minimized_at = None;
+                self.memory_trimmed = false;
+            }
+            _ => {}
+        }
         let playing = self.player.is_playing();
+        #[cfg(windows)]
+        if let Some(w) = &self.webplayer
+            && self.web_low_memory != Some(!playing) {
+                self.web_low_memory = Some(!playing);
+                w.set_low_memory(!playing);
+            }
         let ms = if minimized {
             if self.free_mode() && playing { 500 } else { 3000 }
         } else if !focused {
