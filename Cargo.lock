@@ -4071,7 +4071,7 @@ dependencies = [
 
 [[package]]
 name = "rustify"
-version = "1.2.3"
+version = "1.2.4"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -4108,7 +4108,7 @@ dependencies = [
 
 [[package]]
 name = "rustify-android"
-version = "1.2.3"
+version = "1.2.4"
 dependencies = [
  "eframe",
  "rustify",

@@ -27,8 +27,8 @@ pub fn show(app: &mut App, ui: &mut Ui) {
     if app.s.animations {
         app.wants_anim = true;
     }
-    let screen = ui.max_rect();
-    let width = 600.0_f32.min(screen.width() - 40.0);
+    let screen = ui.available_rect_before_wrap();
+    let width = 600.0_f32.min(screen.width() - 32.0);
     let card = Rect::from_center_size(screen.center(), Vec2::new(width, screen.height() - 60.0));
     let mut c = ui.new_child(UiBuilder::new().max_rect(card).layout(egui::Layout::top_down(egui::Align::Center)));
     egui::ScrollArea::vertical()
@@ -84,7 +84,7 @@ fn welcome(app: &mut App, ui: &mut Ui) {
         (icon::SHIELD_CHECK, "Private by design", "A built-in firewall shows every connection the app makes."),
     ] {
         Frame::new().fill(with_alpha(pal.surface, 0.8)).corner_radius(12).inner_margin(Margin::symmetric(16, 12)).show(ui, |ui| {
-            ui.set_width(460.0);
+            ui.set_width(ui.available_width().min(460.0));
             ui.horizontal(|ui| {
                 ui.label(RichText::new(g).size(24.0).color(pal.accent_mid()));
                 ui.add_space(6.0);
@@ -106,7 +106,7 @@ fn welcome(app: &mut App, ui: &mut Ui) {
 
 fn step(ui: &mut Ui, pal: &theme::Palette, n: usize, title: &str, body: impl FnOnce(&mut Ui)) {
     Frame::new().fill(with_alpha(pal.surface, 0.85)).corner_radius(12).inner_margin(Margin::same(16)).show(ui, |ui| {
-        ui.set_width(520.0);
+        ui.set_width(ui.available_width().min(520.0));
         ui.horizontal_top(|ui| {
             let (r, _) = ui.allocate_exact_size(Vec2::splat(28.0), Sense::hover());
             theme::gradient_circle(ui.painter(), r.center(), 14.0, pal.accent, pal.accent2);
@@ -136,8 +136,10 @@ fn setup(app: &mut App, ui: &mut Ui) {
     });
     step(ui, &pal, 2, "Add this Redirect URI and tick “Web API”", |ui| {
         ui.horizontal(|ui| {
-            Frame::new().fill(pal.bg).corner_radius(6).inner_margin(Margin::symmetric(10, 6)).show(ui, |ui| {
-                ui.label(RichText::new(REDIRECT_URI).monospace().color(pal.text));
+            // Smaller on a phone so the address and its copy button fit on one line.
+            let size = if ui.available_width() < 330.0 { 11.5 } else { 14.0 };
+            Frame::new().fill(pal.bg).corner_radius(6).inner_margin(Margin::symmetric(8, 6)).show(ui, |ui| {
+                ui.label(RichText::new(REDIRECT_URI).monospace().size(size).color(pal.text));
             });
             if icon_button(ui, &pal, icon::COPY, 15.0, false, "Copy").clicked() {
                 ui.ctx().copy_text(REDIRECT_URI.into());
@@ -147,7 +149,23 @@ fn setup(app: &mut App, ui: &mut Ui) {
         ui.add(egui::Label::new(RichText::new("It must match exactly — including 127.0.0.1 (not “localhost”).").size(12.0).color(pal.text_faint)).wrap());
     });
     step(ui, &pal, 3, "Paste the app's Client ID", |ui| {
-        let r = text_field(ui, &pal, &mut app.client_id_input, "32-character Client ID", false);
+        // Android: egui can't reach the clipboard on its own, so the field gets a Paste button.
+        let r = if cfg!(target_os = "android") {
+            ui.horizontal(|ui| {
+                let w = (ui.available_width() - 92.0).max(120.0);
+                let r = ui.allocate_ui(Vec2::new(w, 36.0), |ui| text_field(ui, &pal, &mut app.client_id_input, "32-character Client ID", false)).inner;
+                if pill(ui, &pal, "Paste", false).clicked() {
+                    match crate::platform::clipboard_get() {
+                        Some(t) if !t.trim().is_empty() => app.client_id_input = t.trim().to_string(),
+                        _ => app.toast("Copy the Client ID first, then tap Paste", crate::app::ToastKind::Info),
+                    }
+                }
+                r
+            })
+            .inner
+        } else {
+            text_field(ui, &pal, &mut app.client_id_input, "32-character Client ID", false)
+        };
         let valid = auth::valid_client_id(app.client_id_input.trim());
         if !app.client_id_input.is_empty() {
             ui.label(RichText::new(if valid { format!("{}  Looks good", icon::CHECK_CIRCLE) } else { "Should be 32 letters and numbers".into() })

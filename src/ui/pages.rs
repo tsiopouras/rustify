@@ -676,6 +676,32 @@ fn title_case(s: &str) -> String {
 // ---------------------------------------------------------------------------------------------
 // Your Library
 
+/// Sort order and grid/list view for Your Library.
+fn library_controls(app: &mut App, ui: &mut Ui) {
+    let pal = app.pal;
+    let grid_on = app.s.library_view == LibraryView::Grid;
+    if icon_button(ui, &pal, icon::LIST_BULLETS, 18.0, !grid_on, "List view").clicked() {
+        app.s.library_view = LibraryView::List;
+        app.dirty = true;
+    }
+    if icon_button(ui, &pal, icon::SQUARES_FOUR, 18.0, grid_on, "Grid view").clicked() {
+        app.s.library_view = LibraryView::Grid;
+        app.dirty = true;
+    }
+    let before = app.s.library_sort;
+    egui::ComboBox::from_id_salt("lib_sort")
+        .selected_text(RichText::new(format!("{}  {}", icon::SORT_ASCENDING, app.s.library_sort.name())).color(pal.text_dim))
+        .width(170.0)
+        .show_ui(ui, |ui| {
+            for s in LibrarySort::ALL {
+                ui.selectable_value(&mut app.s.library_sort, s, s.name());
+            }
+        });
+    if before != app.s.library_sort {
+        app.dirty = true;
+    }
+}
+
 pub fn library(app: &mut App, ui: &mut Ui) {
     let pal = app.pal;
     let phone = app.phone;
@@ -708,32 +734,18 @@ pub fn library(app: &mut App, ui: &mut Ui) {
         }
     });
     ui.add_space(8.0);
-    ui.horizontal(|ui| {
-        search_field(ui, &pal, &mut app.library_filter, "Search in Your Library", 240.0, Id::unique("lib_filter"));
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            let grid_on = app.s.library_view == LibraryView::Grid;
-            if icon_button(ui, &pal, icon::LIST_BULLETS, 18.0, !grid_on, "List view").clicked() {
-                app.s.library_view = LibraryView::List;
-                app.dirty = true;
-            }
-            if icon_button(ui, &pal, icon::SQUARES_FOUR, 18.0, grid_on, "Grid view").clicked() {
-                app.s.library_view = LibraryView::Grid;
-                app.dirty = true;
-            }
-            let before = app.s.library_sort;
-            egui::ComboBox::from_id_salt("lib_sort")
-                .selected_text(RichText::new(format!("{}  {}", icon::SORT_ASCENDING, app.s.library_sort.name())).color(pal.text_dim))
-                .width(170.0)
-                .show_ui(ui, |ui| {
-                    for s in LibrarySort::ALL {
-                        ui.selectable_value(&mut app.s.library_sort, s, s.name());
-                    }
-                });
-            if before != app.s.library_sort {
-                app.dirty = true;
-            }
+    if app.phone {
+        // A phone: the search gets the full width, sorting and view go under it.
+        // (The field adds 12 px of padding on each side.)
+        search_field(ui, &pal, &mut app.library_filter, "Search in Your Library", ui.available_width() - 24.0, Id::unique("lib_filter"));
+        ui.add_space(6.0);
+        ui.allocate_ui_with_layout(Vec2::new(ui.available_width(), 34.0), Layout::right_to_left(Align::Center), |ui| library_controls(app, ui));
+    } else {
+        ui.horizontal(|ui| {
+            search_field(ui, &pal, &mut app.library_filter, "Search in Your Library", 240.0, Id::unique("lib_filter"));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| library_controls(app, ui));
         });
-    });
+    }
     ui.add_space(10.0);
 
     let (mut entries, loading, error) = library_entries(app, app.library_tab);

@@ -1178,7 +1178,10 @@ pub fn overlay(app: &mut App, ui: &mut Ui) {
         app.wants_anim = true;
     }
     let mut screen = ctx.content_rect();
-    if !app.fullscreen {
+    // A phone's status and navigation bars.
+    screen.min.y += app.insets.0;
+    screen.max.y -= app.insets.1;
+    if !app.fullscreen && !cfg!(target_os = "android") {
         // Keep Rustify's title bar (and its window buttons) visible.
         screen.min.y += super::titlebar::HEIGHT;
     }

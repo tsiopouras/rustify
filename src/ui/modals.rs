@@ -16,15 +16,20 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
     let Some(mut modal) = app.modal.take() else { return };
     let pal = app.pal;
     let mut keep = true;
+    // A phone: the dialog fills the screen's width (less a little edge) with tighter padding.
+    let screen_w = ctx.content_rect().width();
+    let phone = screen_w < 600.0;
+    let pad: i8 = if phone { 16 } else { 24 };
     let resp = egui::Modal::new(Id::unique("modal"))
         .backdrop_color(Color32::from_black_alpha(150))
-        .frame(Frame::new().fill(pal.elevated).corner_radius(14).inner_margin(Margin::same(24)).stroke(egui::Stroke::new(1.0, pal.border)))
+        .frame(Frame::new().fill(pal.elevated).corner_radius(14).inner_margin(Margin::same(pad)).stroke(egui::Stroke::new(1.0, pal.border)))
         .show(ctx, |ui| {
-            ui.set_width(match modal {
+            let want: f32 = match modal {
                 Modal::Palette { .. } | Modal::Import { .. } | Modal::Smart { .. } => 560.0,
                 Modal::Shortcuts => 520.0,
                 _ => 440.0,
-            });
+            };
+            ui.set_width(want.min(screen_w - 2.0 * pad as f32 - 24.0));
             keep = body(app, ui, &mut modal);
         });
     if resp.should_close() && !matches!(modal, Modal::CreatePlaylist { busy: Some(_), .. } | Modal::EditPlaylist { busy: Some(_), .. } | Modal::ConfirmRemove { busy: Some(_), .. }) {
@@ -377,7 +382,8 @@ fn import_dialog(app: &mut App, ui: &mut Ui, text: &mut String, job: &mut Option
         title(ui, &pal, "Import a playlist");
         ui.label(RichText::new(format!("Where is it now? It'll become {target}.")).color(pal.text_dim));
         ui.add_space(14.0);
-        let cols = 4;
+        // Four across, or three on a phone so the app names fit.
+        let cols = if ui.available_width() < 420.0 { 3 } else { 4 };
         let gap = 10.0;
         let w = ((ui.available_width() - gap * (cols as f32 - 1.0)) / cols as f32).floor();
         for row in ImportSource::ALL.chunks(cols) {

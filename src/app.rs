@@ -359,6 +359,14 @@ pub struct App {
     hotkeys: Option<()>,
     /// Android: whether the phone's keyboard is up.
     keyboard_up: bool,
+    /// Phone: space covered by the status bar (top) and the navigation bar or keyboard (bottom), in points.
+    pub insets: (f32, f32),
+    insets_at: Instant,
+    /// Phone: the text field last typed in, a paste waiting for it, and when typing stopped.
+    last_focus: Option<egui::Id>,
+    paste_pending: Option<String>,
+    typing_off_since: Option<Instant>,
+    scroll_to_focus: bool,
     #[cfg_attr(target_os = "android", allow(dead_code))]
     hotkey_ids: Vec<(u32, Action)>,
     pub hotkey_error: Option<String>,
@@ -506,6 +514,12 @@ impl App {
             last_lib_sync: Instant::now(),
             hotkeys: None,
             keyboard_up: false,
+            insets: (0.0, 0.0),
+            insets_at: Instant::now(),
+            last_focus: None,
+            paste_pending: None,
+            typing_off_since: None,
+            scroll_to_focus: false,
             hotkey_ids: Vec::new(),
             hotkey_error: None,
             art_seen: HashMap::new(),
@@ -2409,6 +2423,75 @@ pub fn relative_date(iso: &str) -> String {
 /// covers still on screen reload from the disk cache within a frame or two.
 const IMAGE_BUDGET: usize = 16 * 1024 * 1024;
 
+impl App {
+    /// Phone, before drawing: the bars and keyboard, the keyboard itself, and a waiting paste.
+    fn phone_frame_start(&mut self, ctx: &egui::Context, ui: &mut egui::Ui) {
+        if self.insets_at.elapsed() > Duration::from_millis(150) {
+            self.insets_at = Instant::now();
+            let ppp = ctx.pixels_per_point();
+            let (t, b) = crate::platform::safe_insets_px();
+            let now = (t / ppp, b / ppp);
+            // The keyboard just came up: bring the field being typed in into view.
+            if now.1 > self.insets.1 + 40.0 {
+                self.scroll_to_focus = true;
+            }
+            self.insets = now;
+        }
+        let typing = ctx.egui_wants_keyboard_input();
+        if typing {
+            self.last_focus = ctx.memory(|m| m.focused());
+            self.typing_off_since = None;
+        } else if self.keyboard_up && self.typing_off_since.is_none() {
+            self.typing_off_since = Some(Instant::now());
+        }
+        // Hide the keyboard only after a moment, so tapping Paste doesn't make it flicker.
+        let want = typing || self.typing_off_since.is_some_and(|t| t.elapsed() < Duration::from_millis(450));
+        if want != self.keyboard_up {
+            self.keyboard_up = want;
+            crate::platform::soft_keyboard(want);
+        }
+        if self.keyboard_up && !typing {
+            ctx.request_repaint_after(Duration::from_millis(100));
+        }
+        if let (Some(text), Some(id)) = (self.paste_pending.take(), self.last_focus) {
+            ctx.memory_mut(|m| m.request_focus(id));
+            ctx.input_mut(|i| i.events.push(egui::Event::Paste(text)));
+        }
+        if std::mem::take(&mut self.scroll_to_focus)
+            && let Some(r) = self.last_focus.and_then(|id| ctx.read_response(id)) {
+                ui.scroll_to_rect(r.rect, Some(egui::Align::Center));
+            }
+    }
+
+    /// Phone, after drawing: a Paste button while typing, and copies onto the phone's clipboard.
+    fn phone_frame_end(&mut self, ctx: &egui::Context) {
+        if self.keyboard_up {
+            let pal = self.pal;
+            // Above the keyboard when Android reports it, else under the status bar.
+            let (anchor, offset) = if self.insets.1 > 120.0 {
+                (egui::Align2::CENTER_BOTTOM, egui::vec2(0.0, -self.insets.1 - 10.0))
+            } else {
+                (egui::Align2::RIGHT_TOP, egui::vec2(-12.0, self.insets.0 + 8.0))
+            };
+            egui::Area::new(egui::Id::unique("paste_chip")).order(egui::Order::Tooltip).anchor(anchor, offset).show(ctx, |ui| {
+                if ui::widgets::pill(ui, &pal, &format!("{}  Paste", egui_phosphor::regular::CLIPBOARD_TEXT), true).clicked() {
+                    match crate::platform::clipboard_get().filter(|t| !t.is_empty()) {
+                        Some(t) => self.paste_pending = Some(t),
+                        None => self.toast("The clipboard is empty", ToastKind::Info),
+                    }
+                }
+            });
+        }
+        let copied = ctx.output(|o| o.commands.iter().rev().find_map(|c| match c {
+            egui::OutputCommand::CopyText(t) => Some(t.clone()),
+            _ => None,
+        }));
+        if let Some(t) = copied {
+            crate::platform::clipboard_set(&t);
+        }
+    }
+}
+
 /// Debug builds only: `RUSTIFY_PHONE=1` lets the window shrink to phone size, to try the phone layout.
 pub fn phone_test() -> bool {
     cfg!(debug_assertions) && std::env::var_os("RUSTIFY_PHONE").is_some()
@@ -2516,15 +2599,20 @@ impl eframe::App for App {
         self.wants_ambient = false;
 
         self.phone = cfg!(target_os = "android") || ctx.content_rect().width() < 700.0;
-        // Android: bring the keyboard up while a text field wants typing.
-        let typing = ctx.egui_wants_keyboard_input();
-        if cfg!(target_os = "android") && typing != self.keyboard_up {
-            self.keyboard_up = typing;
-            crate::platform::soft_keyboard(typing);
+        let phone_os = cfg!(target_os = "android") || phone_test();
+        if phone_os {
+            self.phone_frame_start(&ctx, ui);
         }
         if !self.mini && !cfg!(target_os = "android") {
             ui::titlebar::show(self, ui);
             ui::titlebar::resize_edges(&ctx);
+        }
+        // The phone's status and navigation bars (and the keyboard) cover these edges.
+        if self.insets.0 > 0.5 {
+            egui::Panel::top("safe_top").exact_size(self.insets.0).resizable(false).show_separator_line(false).frame(egui::Frame::new().fill(self.pal.bg)).show(ui, |_| {});
+        }
+        if self.insets.1 > 0.5 {
+            egui::Panel::bottom("safe_bottom").exact_size(self.insets.1).resizable(false).show_separator_line(false).frame(egui::Frame::new().fill(self.pal.sidebar)).show(ui, |_| {});
         }
         if self.sp.is_none() && !self.free_mode() {
             ui::onboarding::show(self, ui);
@@ -2537,6 +2625,9 @@ impl eframe::App for App {
             ui::shell::main_layout(self, ui);
         }
         ui::shell::toasts(self, &ctx);
+        if phone_os {
+            self.phone_frame_end(&ctx);
+        }
         self.process_actions(&ctx);
 
         // Repaint only as often as something on screen needs. Background windows get no
