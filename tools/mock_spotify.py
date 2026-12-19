@@ -215,7 +215,7 @@ class H(BaseHTTPRequestHandler):
             return self.send(200, {"results": [{"wrapperType": "collection", "collectionName": al["name"]}] + [
                 {"wrapperType": "track", "trackId": 9000 + i, "trackName": t["name"], "artistName": t["artists"][0]["name"]} for i, t in enumerate(tracks) if t["album"]["id"] == al["id"]]})
         if p == "/api/token":
-            return self.send(200, {"access_token": "mock", "refresh_token": "mock-refresh", "expires_in": 3600})
+            return self.send(200, {"access_token": "mock", "refresh_token": "mock-refresh", "expires_in": 3600, "scope": "user-read-private streaming user-read-email"})
         if p == "/api/get":
             t = next((t for t in tracks if t["name"] == q.get("track_name", [""])[0]), None)
             if not t: return self.send(404, {})

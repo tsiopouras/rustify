@@ -111,6 +111,8 @@ pub enum Modal {
     Shortcuts,
     Import { text: String, job: Option<ImportJob>, source: Option<ImportSource>, name: Option<String> },
     PremiumPrompt,
+    /// Signed in before in-app playback: one reconnect grants Spotify's playback permission.
+    InAppReconnect,
     Smart { draft: crate::smart::SmartPlaylist, new: bool },
 }
 
@@ -968,7 +970,13 @@ impl App {
         }
         if self.web_state == WebState::Off && self.sp.as_ref().and_then(|sp| sp.has_scope("streaming")) == Some(false) {
             // Signed in before in-app playback existed: Spotify needs to grant one more permission.
-            self.web_state = WebState::Failed("Reconnect Spotify once to allow playing inside Rustify.".into(), true);
+            let msg = "Spotify needs one more permission: reconnect Spotify once (Settings → Playback → Reconnect Spotify).";
+            self.web_state = WebState::Failed(msg.into(), true);
+            crate::player::set_in_app_status(msg);
+            self.web_log = vec!["your Spotify sign-in is missing the playback permission (\"streaming\"); reconnect to grant it".into()];
+            if self.modal.is_none() {
+                self.modal = Some(Modal::InAppReconnect);
+            }
             return;
         }
         if self.web_state == WebState::Off {
@@ -1780,6 +1788,10 @@ impl App {
                 PlayerEvent::Error(_, e) if e.reason() == "PREMIUM_REQUIRED" && !self.premium_prompted => {
                     self.premium_prompted = true;
                     self.modal = Some(Modal::PremiumPrompt);
+                }
+                // Rustify's own player needs a reconnect: offer it right away rather than a dead end.
+                PlayerEvent::Error(_, _) if matches!(self.web_state, crate::webplayer::WebState::Failed(_, true)) && self.modal.is_none() => {
+                    self.modal = Some(Modal::InAppReconnect);
                 }
                 PlayerEvent::Error(label, e) => self.toast(format!("{label}. {e}"), ToastKind::Error),
                 PlayerEvent::Info(t) => self.toast(t, ToastKind::Success),

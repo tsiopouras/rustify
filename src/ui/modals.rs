@@ -312,7 +312,7 @@ fn body(app: &mut App, ui: &mut Ui, modal: &mut Modal) -> bool {
             !cancel
         }
         Modal::Palette { query, selected } => palette(app, ui, query, selected),
-        Modal::Import { .. } | Modal::PremiumPrompt | Modal::Smart { .. } => false,
+        Modal::Import { .. } | Modal::PremiumPrompt | Modal::InAppReconnect | Modal::Smart { .. } => false,
     }
 }
 
@@ -337,6 +337,25 @@ fn shared_body(app: &mut App, ui: &mut Ui, modal: &mut Modal) -> Option<bool> {
                 }
                 ui.add_space(8.0);
                 if pill(ui, &pal, "Keep Spotify", false).clicked() {
+                    keep = false;
+                }
+            });
+            Some(keep)
+        }
+        Modal::InAppReconnect => {
+            title(ui, &pal, "One step to play inside Rustify");
+            ui.add(egui::Label::new(RichText::new(
+                "You signed in before Rustify could play Spotify itself, so Spotify hasn't given it the playback permission yet. Reconnect once: approve Rustify in your browser and you're done. You stay signed in, and the Spotify app is never needed.",
+            ).color(pal.text_dim)).wrap());
+            let mut keep = true;
+            ui.add_space(14.0);
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if pill(ui, &pal, "Reconnect Spotify", true).clicked() {
+                    app.act(Action::Reconnect);
+                    keep = false;
+                }
+                ui.add_space(8.0);
+                if pill(ui, &pal, "Not now", false).clicked() {
                     keep = false;
                 }
             });
