@@ -23,6 +23,8 @@ pub enum WebEvent {
     Ready(String),
     NotReady,
     Error { kind: String, message: String },
+    /// A progress line from the page, shown in Settings.
+    Log(String),
 }
 
 /// Turn the page's JSON message into an event.
@@ -33,6 +35,7 @@ pub fn parse_event(body: &str) -> Option<WebEvent> {
         "token" => WebEvent::NeedToken,
         "ready" => WebEvent::Ready(text("id")).filter_ready()?,
         "not_ready" => WebEvent::NotReady,
+        "log" => WebEvent::Log(text("m")),
         "error" => WebEvent::Error { kind: text("kind"), message: text("message") },
         _ => return None,
     })
@@ -65,22 +68,31 @@ pub const PAGE: &str = r#"<!doctype html>
 <html><head><meta charset="utf-8"><title>Rustify player</title></head><body>
 <script>
 const send = (m) => window.ipc.postMessage(JSON.stringify(m));
+const log = (m) => send({ t: 'log', m });
+window.addEventListener('error', (e) => log('page error: ' + e.message));
+window.addEventListener('unhandledrejection', (e) => log('page error: ' + (e.reason && e.reason.message || e.reason)));
+log('engine started (' + navigator.userAgent.replace(/.*Edg\//, 'Edge ') + ')');
+log(window.isSecureContext ? 'secure page' : 'page is NOT secure');
+navigator.requestMediaKeySystemAccess('com.widevine.alpha', [{ initDataTypes: ['cenc'], audioCapabilities: [{ contentType: 'audio/mp4; codecs="mp4a.40.2"' }] }])
+  .then(() => log('Widevine available'), (e) => log('Widevine NOT available: ' + e.message));
 let waiting = [];
 window.rustifyToken = (t) => { const w = waiting; waiting = []; w.forEach((cb) => cb(t)); };
 window.onSpotifyWebPlaybackSDKReady = () => {
+  log('Spotify player script loaded');
   const player = new Spotify.Player({
     name: 'Rustify',
-    getOAuthToken: (cb) => { waiting.push(cb); send({ t: 'token' }); },
+    getOAuthToken: (cb) => { log('asking for a sign-in token'); waiting.push(cb); send({ t: 'token' }); },
     volume: 1.0,
   });
   window.rustifyPlayer = player;
-  player.addListener('ready', ({ device_id }) => send({ t: 'ready', id: device_id }));
-  player.addListener('not_ready', () => send({ t: 'not_ready' }));
+  player.addListener('ready', ({ device_id }) => { log('connected to Spotify'); send({ t: 'ready', id: device_id }); });
+  player.addListener('not_ready', () => { log('Spotify disconnected the player'); send({ t: 'not_ready' }); });
   let failed = false;
   for (const kind of ['initialization_error', 'authentication_error', 'account_error', 'playback_error']) {
     player.addListener(kind, ({ message }) => { if (kind !== 'playback_error') failed = true; send({ t: 'error', kind, message }); });
   }
   player.addListener('autoplay_failed', () => send({ t: 'error', kind: 'autoplay_failed', message: 'Autoplay was blocked' }));
+  log('connecting to Spotify');
   player.connect().then((ok) => { if (!ok && !failed) send({ t: 'error', kind: 'initialization_error', message: 'connect() failed' }); });
 };
 </script>
@@ -122,7 +134,11 @@ mod engine {
                 // A secure (https) origin: Spotify's protected audio only plays in one.
                 .with_https_scheme(true)
                 .with_url("https://rustify.player/")
-                .with_visible(false)
+                // Hidden engines get throttled (wry can't switch that off on Windows), so the engine
+                // stays "visible" as one fully transparent pixel in the window's corner instead.
+                .with_visible(true)
+                .with_transparent(true)
+                .with_background_color((0, 0, 0, 0))
                 .with_focused(false)
                 .with_autoplay(true)
                 .with_devtools(false)
@@ -165,5 +181,6 @@ mod tests {
         assert!(matches!(parse_event(r#"{"t":"error","kind":"account_error","message":"x"}"#), Some(WebEvent::Error { kind, .. }) if kind == "account_error"));
         assert!(parse_event("not json").is_none());
         assert!(describe_error("authentication_error", "").1);
+        assert!(matches!(parse_event(r#"{"t":"log","m":"hi"}"#), Some(WebEvent::Log(m)) if m == "hi"));
     }
 }

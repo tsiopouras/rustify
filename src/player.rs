@@ -412,7 +412,13 @@ impl Player {
         // Play here (this PC, or the device chosen in the device picker) unless already there.
         let at_home = self.device().is_some_and(|d| d.is_active && is_home(d, preferred.as_deref()));
         self.command(sp, ctx, CmdKind::Play, "Couldn't start playback", move |sp| {
-            let target = if at_home { None } else { ensure_device(sp, preferred.as_deref(), 20).ok() };
+            let target = if at_home {
+                None
+            } else if in_app_only() {
+                Some(ensure_device(sp, preferred.as_deref(), 20)?)
+            } else {
+                ensure_device(sp, preferred.as_deref(), 20).ok()
+            };
             let attempt = |device: &Option<String>| match sp.play(&req, device) {
                 Err(e) if !matches!(e.reason(), "NO_ACTIVE_DEVICE" | "PREMIUM_REQUIRED") && !e.is_offline() => {
                     match &req.fallback {
@@ -508,6 +514,23 @@ pub fn in_app_device() -> Option<String> {
     IN_APP.lock().clone()
 }
 
+/// In-app playback is switched on: play only in Rustify's own player, never in (or by starting)
+/// the Spotify app. The reason it isn't ready, if it isn't, is kept for the error message.
+static IN_APP_ONLY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static IN_APP_STATUS: parking_lot::Mutex<String> = parking_lot::Mutex::new(String::new());
+
+pub fn set_in_app_only(on: bool) {
+    IN_APP_ONLY.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn in_app_only() -> bool {
+    IN_APP_ONLY.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+pub fn set_in_app_status(msg: &str) {
+    *IN_APP_STATUS.lock() = msg.to_string();
+}
+
 /// The in-app player is still connecting: wait for it instead of starting the Spotify app.
 static IN_APP_STARTING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
@@ -524,6 +547,9 @@ pub fn is_home(d: &Device, preferred: Option<&str>) -> bool {
     if preferred.is_some() && d.id.as_deref() == preferred {
         return true;
     }
+    if in_app_only() {
+        return false;
+    }
     let here = this_pc_name().to_lowercase();
     (!here.is_empty() && d.name.to_lowercase() == here) || (preferred.is_none() && d.kind.eq_ignore_ascii_case("computer"))
 }
@@ -531,6 +557,9 @@ pub fn is_home(d: &Device, preferred: Option<&str>) -> bool {
 fn home_device(devices: &[Device], preferred: Option<&str>) -> Option<String> {
     if let Some(id) = in_app_device() {
         return Some(id);
+    }
+    if in_app_only() {
+        return None;
     }
     let usable: Vec<&Device> = devices.iter().filter(|d| !d.is_restricted && d.id.is_some()).collect();
     let here = this_pc_name().to_lowercase();
@@ -590,6 +619,11 @@ pub fn ensure_device(sp: &Spotify, preferred: Option<&str>, wait_secs: u32) -> A
             break;
         }
         std::thread::sleep(Duration::from_millis(250));
+    }
+    if in_app_only() {
+        let why = IN_APP_STATUS.lock().clone();
+        let message = if why.is_empty() { "Rustify's own Spotify player isn't connected yet. Try again in a moment.".to_string() } else { format!("Rustify's own Spotify player isn't running: {why}") };
+        return Err(ApiError::Player { status: 404, reason: "UNKNOWN".into(), message });
     }
     if let Some(d) = home_device(&sp.devices()?, preferred) {
         return Ok(d);

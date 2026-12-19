@@ -313,6 +313,8 @@ pub struct App {
     trim_images: bool,
     /// In-app Spotify playback (Web Playback SDK in a hidden WebView2).
     pub web_state: crate::webplayer::WebState,
+    /// The in-app player's progress lines (newest last), shown in Settings.
+    pub web_log: Vec<String>,
     /// Listening history (this PC only), for Stats and Rustify Rewind.
     pub history: crate::history::History,
     /// The play being listened to now: what it is, and when time was last added.
@@ -448,6 +450,7 @@ impl App {
             wants_ambient: false,
             trim_images: false,
             web_state: crate::webplayer::WebState::Off,
+            web_log: Vec::new(),
             ytdlp_found: None,
             history: crate::history::History::load(),
             listening: None,
@@ -956,6 +959,7 @@ impl App {
     fn tick_webplayer(&mut self, ctx: &egui::Context, frame: &eframe::Frame) {
         use crate::webplayer::{WebEvent, WebState};
         let want = self.s.in_app_playback && !self.free_mode() && self.sp.is_some();
+        crate::player::set_in_app_only(want);
         if !want {
             if self.web_state != WebState::Off {
                 self.stop_webplayer();
@@ -969,6 +973,8 @@ impl App {
         }
         if self.web_state == WebState::Off {
             self.web_state = WebState::Starting;
+            self.web_log.clear();
+            crate::player::set_in_app_status("");
             self.web_started = Instant::now();
             crate::player::set_in_app_starting(true);
             #[cfg(windows)]
@@ -992,6 +998,11 @@ impl App {
                 break;
             }
             match ev {
+                WebEvent::Log(m) => {
+                    self.web_log.push(m);
+                    let n = self.web_log.len();
+                    self.web_log.drain(..n.saturating_sub(8));
+                }
                 WebEvent::NeedToken => {
                     if let Some(sp) = self.sp.clone() {
                         self.web_token = Some(spawn(ctx, move || sp.access_token(false)));
@@ -1027,8 +1038,10 @@ impl App {
             let _ = r;
         }
         // Spotify's player should register within seconds; don't hold playback back forever.
-        if self.web_state == WebState::Starting && self.web_started.elapsed() > Duration::from_secs(25) {
-            crate::player::set_in_app_starting(false);
+        // It should register within seconds. If not, say what the engine last reported.
+        if self.web_state == WebState::Starting && self.web_started.elapsed() > Duration::from_secs(30) {
+            let last = self.web_log.last().cloned().unwrap_or_else(|| "the engine never reported in".into());
+            self.web_failed(format!("Spotify's player didn't connect (last step: {last})."), false);
         }
     }
 
@@ -1039,7 +1052,8 @@ impl App {
         }
         crate::player::set_in_app_device(None);
         crate::player::set_in_app_starting(false);
-        self.toast(format!("{msg} Using the Spotify app for now."), ToastKind::Info);
+        crate::player::set_in_app_status(&msg);
+        self.toast(format!("{msg} Rustify won't start the Spotify app: fix this in Settings → Playback, or turn in-app playback off."), ToastKind::Error);
         self.web_state = crate::webplayer::WebState::Failed(msg, reconnect);
     }
 

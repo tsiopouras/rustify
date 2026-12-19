@@ -353,21 +353,28 @@ pub fn settings(app: &mut App, ui: &mut Ui) {
         if !app.free_mode() {
             use crate::webplayer::WebState;
             let status = match &app.web_state {
-                WebState::Off => "Off: the Spotify app plays the music.".to_string(),
+                WebState::Off => "Off: playing through the Spotify app or another device.".to_string(),
                 WebState::Starting => "Starting Spotify's player…".to_string(),
                 WebState::Ready => "On: Rustify is the Spotify Connect device “Rustify”, so the Spotify app can stay closed.".to_string(),
                 WebState::Failed(m, _) => m.clone(),
             };
             let desc = format!(
-                "Plays Spotify inside Rustify with Spotify's official Web Playback SDK (needs Premium), using the Edge engine built into Windows. That engine talks to Spotify directly, not through Shield.\n{status}"
+                "Plays Spotify inside Rustify with Spotify's official Web Playback SDK (needs Premium), using the Edge engine built into Windows. While this is on, Rustify never starts or uses the Spotify app. That engine talks to Spotify directly, not through Shield.\n{status}"
             );
             let mut on = app.s.in_app_playback;
             if switch_row(ui, &pal, "Play Spotify inside Rustify", &desc, &mut on) {
                 app.s.in_app_playback = on;
                 app.dirty = true;
             }
+            if !app.web_log.is_empty() {
+                ui.add_space(4.0);
+                for l in &app.web_log {
+                    ui.label(RichText::new(format!("· {l}")).size(11.5).color(pal.text_faint));
+                }
+                ui.add_space(4.0);
+            }
             if let WebState::Failed(_, reconnect) = app.web_state.clone() {
-                row(ui, &pal, "In-app player", "Playback is using the Spotify app until this is fixed.", |ui| {
+                row(ui, &pal, "In-app player", "Playback is paused until this is fixed. You can also turn in-app playback off to use the Spotify app.", |ui| {
                     if reconnect && pill(ui, &pal, "Reconnect Spotify", true).clicked() {
                         app.act(Action::Reconnect);
                     }
