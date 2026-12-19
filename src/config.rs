@@ -372,11 +372,19 @@ impl Default for Settings {
     }
 }
 
+/// Android: the app's private folder, set once at start (phones have no config/cache dirs).
+static BASE_DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+pub fn set_base_dir(dir: PathBuf) {
+    let _ = BASE_DIR.set(dir);
+}
+
 /// Resolved and created once (the UI asks for these paths while drawing).
 pub fn config_dir() -> PathBuf {
     static DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
     DIR.get_or_init(|| {
-        let dir = dirs::config_dir().unwrap_or_else(|| PathBuf::from(".")).join("Rustify");
+        let dir = BASE_DIR.get().map(|b| b.join("config")).unwrap_or_else(|| dirs::config_dir().unwrap_or_else(|| PathBuf::from(".")).join("Rustify"));
         let _ = std::fs::create_dir_all(&dir);
         dir
     })
@@ -386,7 +394,7 @@ pub fn config_dir() -> PathBuf {
 pub fn cache_dir() -> PathBuf {
     static DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
     DIR.get_or_init(|| {
-        let dir = dirs::cache_dir().unwrap_or_else(std::env::temp_dir).join("Rustify");
+        let dir = BASE_DIR.get().map(|b| b.join("cache")).unwrap_or_else(|| dirs::cache_dir().unwrap_or_else(std::env::temp_dir).join("Rustify"));
         let _ = std::fs::create_dir_all(&dir);
         dir
     })

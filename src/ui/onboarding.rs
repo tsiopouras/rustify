@@ -131,7 +131,7 @@ fn setup(app: &mut App, ui: &mut Ui) {
         ui.add(egui::Label::new(RichText::new("Sign in to the developer dashboard and click “Create app”. Any name and description will do.").size(13.0).color(pal.text_dim)).wrap());
         ui.add_space(6.0);
         if link_label(ui, &pal, &format!("{}  Open developer dashboard", icon::ARROW_SQUARE_OUT), theme::semibold(13.0), pal.accent_mid()).clicked() {
-            let _ = open::that_detached("https://developer.spotify.com/dashboard");
+            let _ = crate::platform::open_url("https://developer.spotify.com/dashboard");
         }
     });
     step(ui, &pal, 2, "Add this Redirect URI and tick “Web API”", |ui| {
@@ -241,7 +241,7 @@ fn waiting_view(app: &mut App, ui: &mut Ui) {
         ui.add_space(8.0);
         if pill(ui, &pal, "Open browser again", false).clicked()
             && let Some(si) = &app.sign_in {
-                let _ = open::that_detached(&si.url);
+                let _ = crate::platform::open_url(&si.url);
             }
     });
     ui.add_space(12.0);

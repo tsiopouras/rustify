@@ -639,7 +639,11 @@ pub fn launch_spotify() -> bool {
         }
         false
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "android")]
+    {
+        crate::platform::open_url("spotify:").is_ok()
+    }
+    #[cfg(not(any(windows, target_os = "android")))]
     {
         std::process::Command::new("spotify").arg("--minimized").spawn().is_ok()
     }

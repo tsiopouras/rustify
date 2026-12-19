@@ -140,18 +140,27 @@ pub fn search(app: &mut App, ui: &mut Ui) {
 
 pub fn library(app: &mut App, ui: &mut Ui) {
     let pal = app.pal;
+    let phone = app.phone;
     ui.add_space(6.0);
+    let mut buttons = |ui: &mut Ui| {
+        if pill(ui, &pal, &format!("{}  New playlist", icon::PLUS), false).clicked() {
+            app.act(Action::NewPlaylistWith(Vec::new()));
+        }
+        if pill(ui, &pal, &format!("{}  Import", icon::DOWNLOAD_SIMPLE), true).clicked() {
+            app.act(Action::OpenModal(Modal::import));
+        }
+    };
     ui.horizontal(|ui| {
         ui.label(RichText::new("Your Library").font(theme::black(32.0)).color(pal.text));
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if pill(ui, &pal, &format!("{}  New playlist", icon::PLUS), false).clicked() {
-                app.act(Action::NewPlaylistWith(Vec::new()));
-            }
-            if pill(ui, &pal, &format!("{}  Import", icon::DOWNLOAD_SIMPLE), true).clicked() {
-                app.act(Action::OpenModal(Modal::import));
-            }
-        });
+        if !phone {
+            ui.with_layout(Layout::right_to_left(Align::Center), &mut buttons);
+        }
     });
+    // A phone: the buttons go under the title.
+    if phone {
+        ui.add_space(8.0);
+        ui.horizontal(&mut buttons);
+    }
     ui.add_space(12.0);
     library_grid(app, ui, true);
     if app.free_lib.playlists.is_empty() {

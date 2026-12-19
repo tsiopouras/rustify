@@ -407,9 +407,11 @@ fn header(app: &mut App, ui: &mut Ui, h: Header) {
         app.wants_fast = true;
     }
     let scale = if app.s.animations { 0.92 + 0.08 * ease } else { 1.0 };
-    let size = if ui.available_width() > 900.0 { 228.0 } else { 180.0 };
+    let phone = ui.available_width() < 560.0;
+    let size = if phone { (ui.available_width() * 0.62).min(240.0) } else if ui.available_width() > 900.0 { 228.0 } else { 180.0 };
     ui.add_space(12.0);
-    ui.horizontal(|ui| {
+    // A phone: the cover centred on top, the title under it.
+    ui.with_layout(if phone { Layout::top_down(Align::Center) } else { Layout::left_to_right(Align::Center) }, |ui| {
         let (slot, _) = ui.allocate_exact_size(Vec2::splat(size), Sense::hover());
         let rect = Rect::from_center_size(slot.center(), slot.size() * scale);
         let radius = if h.circle { (rect.width() / 2.0) as u8 } else { app.s.art_corners.radius(size) };
@@ -419,13 +421,21 @@ fn header(app: &mut App, ui: &mut Ui, h: Header) {
         } else {
             paint_art(app, ui, rect, h.art, radius, if h.circle { icon::USER } else { icon::MUSIC_NOTES });
         }
-        ui.add_space(24.0);
+        ui.add_space(if phone { 16.0 } else { 24.0 });
         ui.vertical(|ui| {
             ui.set_max_width(ui.available_width());
-            ui.add_space((size - 160.0).max(0.0) * 0.5);
+            if !phone {
+                ui.add_space((size - 160.0).max(0.0) * 0.5);
+            }
             ui.label(RichText::new(h.kind).font(theme::semibold(13.0)).color(pal.text));
             let len = h.title.chars().count();
-            let fs = if len > 40 { 30.0 } else if len > 22 { 44.0 } else { 64.0 };
+            let fs = match (phone, len) {
+                (true, l) if l > 22 => 24.0,
+                (true, _) => 32.0,
+                (false, l) if l > 40 => 30.0,
+                (false, l) if l > 22 => 44.0,
+                _ => 64.0,
+            };
             ui.add(egui::Label::new(RichText::new(h.title).font(theme::black(fs)).color(pal.text)).wrap());
             if !h.description.is_empty() {
                 ui.add(egui::Label::new(RichText::new(h.description).font(theme::regular(13.5)).color(pal.text_dim)).wrap());
@@ -465,6 +475,8 @@ struct Actions<'a> {
 
 fn action_bar(app: &mut App, ui: &mut Ui, a: Actions) {
     let pal = app.pal;
+    let phone = ui.available_width() < 560.0;
+    let (list_uri, sortable) = (a.uri, a.sortable);
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 14.0;
         let here = app.player.context_uri() == a.uri && !a.uri.is_empty();
@@ -515,32 +527,43 @@ fn action_bar(app: &mut App, ui: &mut Ui, a: Actions) {
                 super::shell::entry_menu(app, ui, &uri, &title, owned, &route, pinned);
             }
         });
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            search_field(ui, &pal, &mut app.collection_filter, "Search in list", 200.0, Id::unique("coll_filter"));
-            if a.sortable {
-                let key = a.uri.to_string();
-                let mut sort = app.s.track_sorts.get(&key).copied().unwrap_or_default();
-                let before = sort;
-                egui::ComboBox::from_id_salt(("track_sort", &key))
-                    .selected_text(RichText::new(format!("{}  {}", icon::SORT_ASCENDING, sort.name())).color(pal.text_dim))
-                    .width(160.0)
-                    .show_ui(ui, |ui| {
-                        for s in TrackSort::ALL {
-                            ui.selectable_value(&mut sort, s, s.name());
-                        }
-                    });
-                if sort != before {
-                    if sort == TrackSort::Custom {
-                        app.s.track_sorts.remove(&key);
-                    } else {
-                        app.s.track_sorts.insert(key, sort);
-                    }
-                    app.dirty = true;
-                }
-            }
-        });
+        if !phone {
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| list_tools(app, ui, list_uri, sortable));
+        }
     });
+    // A phone: sorting and searching get their own row under the buttons.
+    if phone {
+        ui.add_space(8.0);
+        ui.allocate_ui_with_layout(Vec2::new(ui.available_width(), 34.0), Layout::right_to_left(Align::Center), |ui| list_tools(app, ui, list_uri, sortable));
+    }
     ui.add_space(12.0);
+}
+
+/// Search-in-list and, where offered, song order.
+fn list_tools(app: &mut App, ui: &mut Ui, uri: &str, sortable: bool) {
+    let pal = app.pal;
+        search_field(ui, &pal, &mut app.collection_filter, "Search in list", 200.0, Id::unique("coll_filter"));
+        if sortable {
+            let key = uri.to_string();
+            let mut sort = app.s.track_sorts.get(&key).copied().unwrap_or_default();
+            let before = sort;
+            egui::ComboBox::from_id_salt(("track_sort", &key))
+                .selected_text(RichText::new(format!("{}  {}", icon::SORT_ASCENDING, sort.name())).color(pal.text_dim))
+                .width(160.0)
+                .show_ui(ui, |ui| {
+                    for s in TrackSort::ALL {
+                        ui.selectable_value(&mut sort, s, s.name());
+                    }
+                });
+            if sort != before {
+                if sort == TrackSort::Custom {
+                    app.s.track_sorts.remove(&key);
+                } else {
+                    app.s.track_sorts.insert(key, sort);
+                }
+                app.dirty = true;
+            }
+        }
 }
 
 /// Apply the user's chosen order. A sorted list plays in the order shown (as a list of songs).

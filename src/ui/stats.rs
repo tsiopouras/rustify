@@ -60,11 +60,13 @@ pub fn stats(app: &mut App, ui: &mut Ui) {
 
     // Headline numbers.
     let w = ui.available_width();
-    let cols = 4.0;
+    // A phone: two by two, and the paired lists one under the other.
+    let phone = w < 560.0;
+    let cols = if phone { 2.0 } else { 4.0 };
     let gap = 12.0;
     let cw = (w - gap * (cols - 1.0)) / cols;
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = gap;
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = Vec2::splat(gap);
         for (n, label) in [(fmt_num(s.minutes), "minutes"), (fmt_num(s.plays as u64), "plays"), (fmt_num(s.distinct_songs as u64), "songs"), (fmt_num(s.distinct_artists as u64), "artists")] {
             let (r, _) = ui.allocate_exact_size(Vec2::new(cw, 86.0), Sense::hover());
             ui.painter().rect_filled(r, 12, pal.surface);
@@ -74,8 +76,9 @@ pub fn stats(app: &mut App, ui: &mut Ui) {
     });
     ui.add_space(22.0);
 
-    let half = (ui.available_width() - 24.0) / 2.0;
-    ui.horizontal_top(|ui| {
+    let half = if phone { ui.available_width() } else { (ui.available_width() - 24.0) / 2.0 };
+    let pairs = if phone { Layout::top_down(Align::Min) } else { Layout::left_to_right(Align::Min) };
+    ui.with_layout(pairs, |ui| {
         ui.spacing_mut().item_spacing.x = 24.0;
         ui.vertical(|ui| {
             ui.set_width(half);
@@ -89,7 +92,7 @@ pub fn stats(app: &mut App, ui: &mut Ui) {
         });
     });
     ui.add_space(22.0);
-    ui.horizontal_top(|ui| {
+    ui.with_layout(pairs, |ui| {
         ui.spacing_mut().item_spacing.x = 24.0;
         ui.vertical(|ui| {
             ui.set_width(half);

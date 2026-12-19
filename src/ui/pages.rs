@@ -457,7 +457,7 @@ pub fn search(app: &mut App, ui: &mut Ui) {
         return;
     }
 
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         for f in SearchFilter::ALL {
             if chip(ui, &pal, f.label(), app.search_filter == f).clicked() {
                 app.search_filter = f;
@@ -678,18 +678,27 @@ fn title_case(s: &str) -> String {
 
 pub fn library(app: &mut App, ui: &mut Ui) {
     let pal = app.pal;
+    let phone = app.phone;
     ui.add_space(6.0);
+    let mut buttons = |ui: &mut Ui| {
+        if pill(ui, &pal, &format!("{}  New playlist", icon::PLUS), false).clicked() {
+            app.act(Action::NewPlaylistWith(Vec::new()));
+        }
+        if pill(ui, &pal, &format!("{}  Import", icon::DOWNLOAD_SIMPLE), false).on_hover_text("Bring a playlist from another app into Spotify").clicked() {
+            app.act(Action::OpenModal(Modal::import));
+        }
+    };
     ui.horizontal(|ui| {
         ui.label(RichText::new("Your Library").font(theme::black(32.0)).color(pal.text));
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if pill(ui, &pal, &format!("{}  New playlist", icon::PLUS), false).clicked() {
-                app.act(Action::NewPlaylistWith(Vec::new()));
-            }
-            if pill(ui, &pal, &format!("{}  Import", icon::DOWNLOAD_SIMPLE), false).on_hover_text("Bring a playlist from another app into Spotify").clicked() {
-                app.act(Action::OpenModal(Modal::import));
-            }
-        });
+        if !phone {
+            ui.with_layout(Layout::right_to_left(Align::Center), &mut buttons);
+        }
     });
+    // A phone: the buttons go under the title.
+    if phone {
+        ui.add_space(8.0);
+        ui.horizontal(&mut buttons);
+    }
     ui.add_space(12.0);
     ui.horizontal(|ui| {
         for (tab, label) in [(LibTab::Playlists, "Playlists"), (LibTab::Albums, "Albums"), (LibTab::Artists, "Artists"), (LibTab::Podcasts, "Podcasts")] {

@@ -353,7 +353,13 @@ pub struct App {
     webplayer: Option<crate::webplayer::WebPlayer>,
     pub shield_input: String,
     last_lib_sync: Instant,
+    #[cfg(not(target_os = "android"))]
     hotkeys: Option<global_hotkey::GlobalHotKeyManager>,
+    #[cfg(target_os = "android")]
+    hotkeys: Option<()>,
+    /// Android: whether the phone's keyboard is up.
+    keyboard_up: bool,
+    #[cfg_attr(target_os = "android", allow(dead_code))]
     hotkey_ids: Vec<(u32, Action)>,
     pub hotkey_error: Option<String>,
     pub art_seen: HashMap<String, Instant>,
@@ -499,6 +505,7 @@ impl App {
             shield_input: String::new(),
             last_lib_sync: Instant::now(),
             hotkeys: None,
+            keyboard_up: false,
             hotkey_ids: Vec::new(),
             hotkey_error: None,
             art_seen: HashMap::new(),
@@ -993,7 +1000,8 @@ impl App {
     /// Start, feed and watch the in-app player while it's wanted (Spotify mode, signed in, on).
     fn tick_webplayer(&mut self, ctx: &egui::Context, frame: &eframe::Frame) {
         use crate::webplayer::{WebEvent, WebState};
-        let want = self.s.in_app_playback && !self.free_mode() && self.sp.is_some();
+        // Spotify's player needs the Edge engine that comes with Windows.
+        let want = cfg!(windows) && self.s.in_app_playback && !self.free_mode() && self.sp.is_some();
         crate::player::set_in_app_only(want);
         if !want {
             if self.web_state != WebState::Off {
@@ -1370,7 +1378,7 @@ impl App {
                 self.toast(label, ToastKind::Success);
             }
             Action::OpenExternal(target) => {
-                if let Err(e) = open::that_detached(&target) {
+                if let Err(e) = crate::platform::open_url(&target) {
                     self.toast(format!("Couldn't open {target}: {e}"), ToastKind::Error);
                 }
             }
@@ -1707,7 +1715,7 @@ impl App {
             },
             Action::OpenExternal(target) if target.starts_with("audius:") || target.starts_with("deezer:") => {
                 if let Some(link) = self.free_tracks.get(&target).map(|t| t.link.clone()).filter(|l| !l.is_empty()) {
-                    let _ = open::that_detached(link);
+                    let _ = crate::platform::open_url(&link);
                 }
             }
             Action::EditPlaylist(id) => {
@@ -2141,35 +2149,40 @@ impl App {
     // Input
 
     fn setup_hotkeys(&mut self, ctx: &egui::Context) {
+        #[cfg(target_os = "android")]
+        let _ = ctx;
+        #[cfg(not(target_os = "android"))]
+        {
         use global_hotkey::hotkey::{Code, HotKey};
-        if !self.s.media_keys {
-            self.hotkeys = None;
-            self.hotkey_ids.clear();
-            return;
-        }
-        match global_hotkey::GlobalHotKeyManager::new() {
-            Ok(m) => {
-                let keys = [
-                    (Code::MediaPlayPause, Action::TogglePlay),
-                    (Code::MediaTrackNext, Action::Next),
-                    (Code::MediaTrackPrevious, Action::Prev),
-                ];
-                let mut failed = Vec::new();
+            if !self.s.media_keys {
+                self.hotkeys = None;
                 self.hotkey_ids.clear();
-                for (code, action) in keys {
-                    let hk = HotKey::new(None, code);
-                    match m.register(hk) {
-                        Ok(()) => self.hotkey_ids.push((hk.id(), action)),
-                        Err(_) => failed.push(format!("{code:?}")),
-                    }
-                }
-                self.hotkey_error = (!failed.is_empty())
-                    .then(|| format!("Another app already owns: {}", failed.join(", ")));
-                hotkey_events(ctx);
-                self.hotkeys = Some(m);
+                return;
             }
-            Err(e) => self.hotkey_error = Some(format!("Media keys unavailable: {e}")),
-        }
+            match global_hotkey::GlobalHotKeyManager::new() {
+                Ok(m) => {
+                    let keys = [
+                        (Code::MediaPlayPause, Action::TogglePlay),
+                        (Code::MediaTrackNext, Action::Next),
+                        (Code::MediaTrackPrevious, Action::Prev),
+                    ];
+                    let mut failed = Vec::new();
+                    self.hotkey_ids.clear();
+                    for (code, action) in keys {
+                        let hk = HotKey::new(None, code);
+                        match m.register(hk) {
+                            Ok(()) => self.hotkey_ids.push((hk.id(), action)),
+                            Err(_) => failed.push(format!("{code:?}")),
+                        }
+                    }
+                    self.hotkey_error = (!failed.is_empty())
+                        .then(|| format!("Another app already owns: {}", failed.join(", ")));
+                    hotkey_events(ctx);
+                    self.hotkeys = Some(m);
+                }
+                Err(e) => self.hotkey_error = Some(format!("Media keys unavailable: {e}")),
+            }
+    }
     }
 
     pub fn set_media_keys(&mut self, ctx: &egui::Context, on: bool) {
@@ -2180,11 +2193,20 @@ impl App {
     }
 
     fn handle_input(&mut self, ctx: &egui::Context) {
+        #[cfg(not(target_os = "android"))]
         while let Ok(ev) = hotkey_events(ctx).lock().try_recv() {
             if ev.state == global_hotkey::HotKeyState::Pressed
                 && let Some((_, a)) = self.hotkey_ids.iter().find(|(id, _)| *id == ev.id) {
                     self.actions.push(a.clone());
                 }
+        }
+        // Android's back button: close the player, else go back a page.
+        if ctx.input(|i| i.key_pressed(egui::Key::BrowserBack)) && self.rewind.is_none() {
+            if self.overlay != Overlay::None {
+                self.actions.push(Action::SetOverlay(Overlay::None));
+            } else if self.can_back() {
+                self.actions.push(Action::Back);
+            }
         }
         // The Rewind story uses Space, the arrows and Esc itself.
         if self.sp.is_none() || self.rewind.is_some() {
@@ -2411,6 +2433,7 @@ fn trim_image_memory(ctx: &egui::Context) {
 
 /// Media-key events. A handler (rather than the library's own channel, which a handler disables)
 /// forwards them here and wakes the UI, so keys work even while the window sleeps.
+#[cfg(not(target_os = "android"))]
 fn hotkey_events(ctx: &egui::Context) -> &'static parking_lot::Mutex<std::sync::mpsc::Receiver<global_hotkey::GlobalHotKeyEvent>> {
     static EVENTS: std::sync::OnceLock<parking_lot::Mutex<std::sync::mpsc::Receiver<global_hotkey::GlobalHotKeyEvent>>> = std::sync::OnceLock::new();
     EVENTS.get_or_init(|| {
@@ -2493,6 +2516,12 @@ impl eframe::App for App {
         self.wants_ambient = false;
 
         self.phone = cfg!(target_os = "android") || ctx.content_rect().width() < 700.0;
+        // Android: bring the keyboard up while a text field wants typing.
+        let typing = ctx.egui_wants_keyboard_input();
+        if cfg!(target_os = "android") && typing != self.keyboard_up {
+            self.keyboard_up = typing;
+            crate::platform::soft_keyboard(typing);
+        }
         if !self.mini && !cfg!(target_os = "android") {
             ui::titlebar::show(self, ui);
             ui::titlebar::resize_edges(&ctx);

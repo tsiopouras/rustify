@@ -21,7 +21,15 @@ fn page_title(ui: &mut Ui, pal: &Palette, title: &str, sub: &str) {
 
 fn section(ui: &mut Ui, pal: &Palette, glyph: &str, title: &str, body: impl FnOnce(&mut Ui)) {
     ui.add_space(14.0);
-    Frame::new().fill(pal.surface).corner_radius(12).inner_margin(Margin::same(20)).show(ui, |ui| {
+    // Exactly the page's width: anything too wide inside is clipped here rather than widening
+    // the page (egui grows a parent to fit its widest child, which on a phone pushes every
+    // later section off the screen).
+    let w = ui.available_width();
+    let top = ui.cursor().min;
+    let bounds = Rect::from_min_size(top, Vec2::new(w, f32::INFINITY));
+    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(bounds).layout(Layout::top_down(Align::Min)));
+    child.set_clip_rect(child.clip_rect().intersect(Rect::from_x_y_ranges(top.x..=top.x + w, f32::NEG_INFINITY..=f32::INFINITY)));
+    Frame::new().fill(pal.surface).corner_radius(12).inner_margin(Margin::same(20)).show(&mut child, |ui| {
         ui.set_width(ui.available_width());
         ui.horizontal(|ui| {
             ui.label(RichText::new(glyph).size(20.0).color(pal.accent_mid()));
@@ -30,10 +38,34 @@ fn section(ui: &mut Ui, pal: &Palette, glyph: &str, title: &str, body: impl FnOn
         ui.add_space(10.0);
         body(ui);
     });
+    ui.allocate_rect(Rect::from_min_size(top, Vec2::new(w, child.min_rect().height())), Sense::hover());
 }
 
-/// A labelled row with a control on the right.
+fn account_buttons(app: &mut App, ui: &mut Ui) {
+    let pal = app.pal;
+    if pill(ui, &pal, "Log out", false).clicked() {
+        app.act(Action::SignOut);
+    }
+    if let Some(me) = app.me() {
+        let uri = me.uri.clone();
+        if pill(ui, &pal, "View profile", false).clicked() {
+            app.act(Action::OpenExternal(crate::api::web_link(&uri)));
+        }
+    }
+}
+
+/// A labelled row with a control on the right (on a phone, under the text).
 fn row(ui: &mut Ui, pal: &Palette, title: &str, desc: &str, control: impl FnOnce(&mut Ui)) {
+    if ui.available_width() < 480.0 {
+        ui.label(RichText::new(title).font(theme::semibold(14.0)).color(pal.text));
+        if !desc.is_empty() {
+            ui.add(egui::Label::new(RichText::new(desc).size(12.5).color(pal.text_dim)).wrap());
+        }
+        ui.add_space(4.0);
+        ui.allocate_ui_with_layout(Vec2::new(ui.available_width(), 30.0), Layout::right_to_left(Align::Center), control);
+        ui.add_space(12.0);
+        return;
+    }
     ui.horizontal(|ui| {
         ui.vertical(|ui| {
             ui.set_max_width((ui.available_width() - 260.0).max(200.0));
@@ -83,8 +115,10 @@ pub fn settings(app: &mut App, ui: &mut Ui) {
     // Music source
     section(ui, &pal, icon::MUSIC_NOTES, "Music source", |ui| {
         let free = app.free_mode();
-        let w = ((ui.available_width() - 12.0) / 2.0).max(200.0);
-        ui.horizontal_top(|ui| {
+        // Side by side, or one above the other on a phone.
+        let stack = ui.available_width() < 520.0;
+        let w = if stack { ui.available_width() } else { ((ui.available_width() - 12.0) / 2.0).max(200.0) };
+        ui.with_layout(if stack { Layout::top_down(Align::Min) } else { Layout::left_to_right(Align::Min) }, |ui| {
             for (is_free, glyph, name, body) in [
                 (false, icon::SPOTIFY_LOGO, "Spotify", "Your Spotify library and playlists, played through Spotify on this PC or any device. Needs Spotify Premium."),
                 (true, icon::SPARKLE, "Free mode", "No Premium needed. Full-length songs from Audius (independent artists), playlists stored on this computer."),
@@ -157,14 +191,19 @@ pub fn settings(app: &mut App, ui: &mut Ui) {
             ui.ctx().data_mut(|d| d.insert_temp(buf_id, path));
         }
         for f in folders {
+            // Remove on the right, the path shortened to fit before it.
             ui.horizontal(|ui| {
-                ui.label(RichText::new(format!("{}  {f}", icon::FOLDER_OPEN)).color(pal.text_dim));
-                if link_label(ui, &pal, "Remove", theme::semibold(12.0), pal.text_dim).clicked() {
-                    app.s.music_folders.retain(|x| *x != f);
-                    app.dirty = true;
-                    let ctx = ui.ctx().clone();
-                    app.rescan_local(&ctx);
-                }
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if link_label(ui, &pal, "Remove", theme::semibold(12.0), pal.text_dim).clicked() {
+                        app.s.music_folders.retain(|x| *x != f);
+                        app.dirty = true;
+                        let ctx = ui.ctx().clone();
+                        app.rescan_local(&ctx);
+                    }
+                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                        ui.add(egui::Label::new(RichText::new(format!("{}  {f}", icon::FOLDER_OPEN)).color(pal.text_dim)).truncate()).on_hover_text(f.as_str());
+                    });
+                });
             });
         }
         // Offline copies.
@@ -185,7 +224,8 @@ pub fn settings(app: &mut App, ui: &mut Ui) {
                 app.toast("Offline songs removed", ToastKind::Success);
             }
         });
-        // YouTube bridge (Free mode, personal use, the user's own yt-dlp).
+        // YouTube bridge (Free mode, personal use, the user's own yt-dlp). Not on phones: no yt-dlp there.
+        if !cfg!(target_os = "android") {
         let mut on = app.s.youtube_bridge;
         let status = match (&app.ytdlp_found, app.s.youtube_bridge) {
             (_, false) => "Off.".to_string(),
@@ -218,6 +258,7 @@ pub fn settings(app: &mut App, ui: &mut Ui) {
                 app.apply_youtube_bridge();
             }
         }
+        }
     });
 
     if app.sp.is_some() {
@@ -225,6 +266,8 @@ pub fn settings(app: &mut App, ui: &mut Ui) {
         section(ui, &pal, icon::USER_CIRCLE, "Spotify account", |ui| {
             let name = app.me().map(|m| m.name().to_string()).unwrap_or_else(|| "Loading…".into());
             let img = app.me().and_then(|m| crate::api::pick_image(&m.images, 64).map(str::to_owned));
+            // A phone: the buttons go under the name.
+            let phone = ui.available_width() < 480.0;
             ui.horizontal(|ui| {
                 let (rect, _) = ui.allocate_exact_size(Vec2::splat(56.0), Sense::hover());
                 if img.is_some() {
@@ -235,7 +278,7 @@ pub fn settings(app: &mut App, ui: &mut Ui) {
                 }
                 ui.add_space(10.0);
                 // Leave room for the two buttons on the right; the text wraps instead of running under them.
-                let text_w = (ui.available_width() - 250.0).max(120.0);
+                let text_w = if phone { ui.available_width() } else { (ui.available_width() - 250.0).max(120.0) };
                 ui.vertical(|ui| {
                     ui.set_max_width(text_w);
                     ui.add_space(6.0);
@@ -243,18 +286,14 @@ pub fn settings(app: &mut App, ui: &mut Ui) {
                     let note = if cfg!(windows) { "Signed in with Spotify · kept safe in Windows Credential Manager" } else { "Signed in with Spotify · kept in a private file" };
                     ui.add(egui::Label::new(RichText::new(note).size(12.5).color(pal.text_dim)).wrap());
                 });
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if pill(ui, &pal, "Log out", false).clicked() {
-                        app.act(Action::SignOut);
-                    }
-                    if let Some(me) = app.me() {
-                        let uri = me.uri.clone();
-                        if pill(ui, &pal, "View profile", false).clicked() {
-                            app.act(Action::OpenExternal(crate::api::web_link(&uri)));
-                        }
-                    }
-                });
+                if !phone {
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| account_buttons(app, ui));
+                }
             });
+            if phone {
+                ui.add_space(8.0);
+                ui.horizontal(|ui| account_buttons(app, ui));
+            }
             ui.add_space(10.0);
             row(ui, &pal, "Client ID", "Your Spotify developer app. Change it by logging out and connecting again.", |ui| {
                 let id = &app.s.client_id;
@@ -361,7 +400,8 @@ pub fn settings(app: &mut App, ui: &mut Ui) {
 
     // Playback
     section(ui, &pal, icon::PLAY_CIRCLE, "Playback", |ui| {
-        if !app.free_mode() {
+        // In-app Spotify playback uses the Edge engine in Windows.
+        if !app.free_mode() && cfg!(windows) {
             use crate::webplayer::WebState;
             let status = match &app.web_state {
                 WebState::Off if app.s.in_app_playback => "Asleep: starts in a few seconds when you press play, and uses no memory until then.".to_string(),
@@ -397,6 +437,8 @@ pub fn settings(app: &mut App, ui: &mut Ui) {
                 });
             }
         }
+        // Keyboard things: desktop only.
+        if !cfg!(target_os = "android") {
         let mut v = app.s.media_keys;
         let desc = match &app.hotkey_error {
             Some(e) if app.s.media_keys => format!("Play/pause, next and previous keys work even when Rustify is in the background. {e}"),
@@ -421,6 +463,7 @@ pub fn settings(app: &mut App, ui: &mut Ui) {
         if s != app.s.volume_step {
             app.s.volume_step = s;
             app.dirty = true;
+        }
         }
         let dev = app.s.preferred_device.clone();
         row(ui, &pal, "Preferred device", "Used automatically when nothing is playing anywhere. Set by picking a device.", |ui| {
@@ -458,11 +501,14 @@ pub fn settings(app: &mut App, ui: &mut Ui) {
                 }
             });
             ui.add_space(8.0);
+            let gap = if ui.available_width() < 480.0 { 3.0 } else { ui.spacing().item_spacing.x };
+            let band_w = ((ui.available_width() - 9.0 * gap) / 10.0).clamp(22.0, 52.0);
             ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = gap;
                 ui.spacing_mut().slider_width = 110.0;
                 for (i, hz) in crate::dsp::BANDS.iter().enumerate() {
                     ui.vertical(|ui| {
-                        ui.set_width(52.0);
+                        ui.set_width(band_w);
                         let r = ui.add(egui::Slider::new(&mut app.s.eq[i], -12.0..=12.0).vertical().step_by(0.5).show_value(false));
                         changed |= r.changed();
                         let label = if *hz >= 1000.0 { format!("{}k", hz / 1000.0) } else { format!("{hz}") };
@@ -677,6 +723,7 @@ pub fn settings(app: &mut App, ui: &mut Ui) {
                 app.toast("Artwork cache cleared", ToastKind::Success);
             }
         });
+        if !cfg!(target_os = "android") {
         row(ui, &pal, "Settings folder", &config_dir().display().to_string(), |ui| {
             if pill(ui, &pal, "Open", false).clicked() {
                 app.act(Action::OpenExternal(config_dir().display().to_string()));
@@ -697,6 +744,7 @@ pub fn settings(app: &mut App, ui: &mut Ui) {
                 app.act(Action::OpenModal(|| Modal::Shortcuts));
             }
         });
+        }
         row(ui, &pal, "Reset preferences", "Restore default appearance and behaviour. You stay signed in.", |ui| {
             if pill(ui, &pal, "Reset", false).clicked() {
                 let client_id = app.s.client_id.clone();
@@ -708,6 +756,8 @@ pub fn settings(app: &mut App, ui: &mut Ui) {
         });
     });
 
+    // Discord's status comes from its desktop app.
+    if !cfg!(target_os = "android") {
     section(ui, &pal, icon::DISCORD_LOGO, "Discord", |ui| {
         let mut on = app.s.discord_rpc;
         if switch_row(ui, &pal, "Show what you're listening to", "Your Discord status shows “Listening to Rustify” with the song, artist, cover and time.", &mut on) {
@@ -728,6 +778,7 @@ pub fn settings(app: &mut App, ui: &mut Ui) {
             }
         }
     });
+    }
 
     section(ui, &pal, icon::INFO, "About", |ui| {
         row(ui, &pal, &format!("Rustify {}", env!("CARGO_PKG_VERSION")), "Created by Trampis, Gvnx and Claude.", |ui| {

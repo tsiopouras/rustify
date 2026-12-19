@@ -1,13 +1,13 @@
 [package]
 name = "rustify"
-version = "1.2.2"
+version = "1.2.3"
 edition = "2024"
 description = "Rustify — a premium Spotify-connected desktop music player written in Rust"
 authors = ["Trampis", "Gvnx", "Claude"]
 license = "MIT"
 
 [dependencies]
-eframe = { version = "0.38", default-features = false, features = ["glow", "default_fonts", "system_fonts", "accesskit", "clipboard", "links", "persistence", "wayland", "x11"] }
+eframe = { version = "0.38", default-features = false, features = ["glow", "default_fonts", "clipboard", "links", "persistence"] }
 egui_extras = { version = "0.38", features = ["image"] }
 egui-phosphor = { version = "0.15", features = ["regular", "fill"] }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
@@ -20,15 +20,25 @@ sha2 = "0.10"
 md-5 = "0.10"
 base64 = "0.22"
 getrandom = "0.3"
-open = "5"
 dirs = "6"
 urlencoding = "2"
-global-hotkey = "0.11"
 parking_lot = "0.12"
 rodio = { version = "0.23", default-features = false, features = ["playback", "symphonia-mp3", "symphonia-aac", "symphonia-isomp4", "symphonia-flac", "symphonia-alac", "symphonia-wav", "symphonia-pcm", "symphonia-aiff", "symphonia-ogg", "symphonia-vorbis"] }
 # Song titles, artists and covers from your own music files.
 lofty = "0.26"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+
+# Desktop only: accessibility, Linux windowing and system fonts, opening links, media keys.
+[target.'cfg(not(target_os = "android"))'.dependencies]
+eframe = { version = "0.38", default-features = false, features = ["system_fonts", "accesskit", "wayland", "x11"] }
+open = "5"
+global-hotkey = "0.11"
+
+# Android: opening links and the Spotify app through the activity (JNI).
+[target.'cfg(target_os = "android")'.dependencies]
+jni = "0.21"
+ndk-context = "0.1"
+winit = { version = "0.30", default-features = false, features = ["android-native-activity"] }
 
 [target.'cfg(windows)'.dependencies]
 keyring = { version = "3", features = ["windows-native"] }
@@ -41,6 +51,18 @@ souvlaki = "0.9"
 windows = { version = "0.62", features = ["Win32_Foundation", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging", "Win32_Graphics_Gdi", "Win32_System_Com", "Win32_System_ProcessStatus", "Win32_System_Threading"] }
 # The same WebView2 bindings wry uses, to put the player engine in low-memory mode.
 webview2-com = "0.39"
+
+[lib]
+name = "rustify"
+path = "src/lib.rs"
+
+[[bin]]
+name = "rustify"
+path = "src/main.rs"
+
+[workspace]
+members = ["android"]
+default-members = ["."]
 
 [build-dependencies]
 winresource = "0.1"

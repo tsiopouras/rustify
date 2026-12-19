@@ -146,7 +146,7 @@ pub fn sign_in(req: AuthRequest, client_id: &str, shield: &Shield, cancel: Arc<A
         format!("Couldn't listen on port {REDIRECT_PORT} for the Spotify redirect ({e}). Is another Rustify window signing in?")
     })?;
     listener.set_nonblocking(true).map_err(|e| e.to_string())?;
-    if open::that(&url).is_err() {
+    if crate::platform::open_url(&url).is_err() {
         browser_failed.store(true, Ordering::Relaxed);
     }
 
