@@ -342,7 +342,8 @@ pub fn gradient_round_rect(painter: &Painter, rect: Rect, radius: f32, color_at:
     painter.add(egui::Shape::mesh(mesh));
 }
 
-pub fn radial_blob(painter: &Painter, center: Pos2, radius: f32, color: Color32) {
+/// A soft round light as a shape (to place behind other shapes).
+pub fn radial_blob_shape(center: Pos2, radius: f32, color: Color32) -> egui::Shape {
     let segments = 72;
     let rings = [0.0f32, 0.25, 0.5, 0.75, 1.0];
     let mut mesh = Mesh::default();
@@ -372,7 +373,11 @@ pub fn radial_blob(painter: &Painter, center: Pos2, radius: f32, color: Color32)
             mesh.indices.extend_from_slice(&[a, b, b2, a, b2, a2]);
         }
     }
-    painter.add(mesh);
+    egui::Shape::mesh(mesh)
+}
+
+pub fn radial_blob(painter: &Painter, center: Pos2, radius: f32, color: Color32) {
+    painter.add(radial_blob_shape(center, radius, color));
 }
 
 /// Filled circle with a diagonal two-colour gradient.

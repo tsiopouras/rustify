@@ -204,7 +204,7 @@ fn lyrics_card(app: &mut App, ui: &mut Ui, t: &Track) {
                     let text = if lines[i].text.trim().is_empty() { "♪" } else { lines[i].text.as_str() };
                     if Some(i) == cur {
                         let next = lines.get(i + 1).map(|l| l.ms).unwrap_or(lines[i].ms + 5000);
-                        sweep_job(text, font.clone(), lh, Color32::WHITE, 1.0, sung_chars(text, lines[i].ms, next, pos), w)
+                        sweep_job(text, font.clone(), lh, Color32::WHITE, 1.0, sung_chars(&lines[i], next, pos), w)
                     } else {
                         plain_job(text, font.clone(), lh, Color32::WHITE, w)
                     }
@@ -554,37 +554,57 @@ pub fn lyrics_view(app: &mut App, ui: &mut Ui, big: bool) {
                         let active = cur == Some(i);
                         let dist = cur.map(|c| (i as i64 - c as i64).unsigned_abs()).unwrap_or(9);
                         let next_ms = lines.get(i + 1).map(|l| l.ms).unwrap_or(line.ms + 5000);
-                        let (sung, held) = if active { sweep(&line.text, line.ms, next_ms, pos) } else { (0.0, 0.0) };
-                        // The sung line grows a little as it arrives, and breathes while a note is held.
-                        let grow = if active && app.s.animations {
-                            let pulse = 0.5 + 0.5 * (now_t as f32 * 4.0).sin();
-                            0.05 * fade + 0.035 * held * pulse
-                        } else {
-                            0.0
-                        };
-                        let size = (fs * (1.0 + grow)).round();
+                        let sw = if active { sweep(line, next_ms, pos) } else { Sweep::default() };
+                        let (sung, held) = (sw.sung, if app.s.animations { sw.held } else { 0.0 });
+                        let size = fs;
                         let font = theme::black(size);
                         let lh = size * 1.16;
                         let wrap_w = ui.available_width();
                         // Active line: estimated word-by-word sweep. Far lines: dimmer and softened.
                         // Distant lines recede a little more (no extra glow/blur layers: they read as outlines).
                         let main_alpha = if !active && dist >= 2 { a * 0.8 } else { a };
+                        // While a note is held, that word is drawn separately (bigger, glowing) on top.
+                        let lift = active && held > 0.02;
                         let job = if active {
-                            sweep_job(&line.text, font.clone(), lh, base, a, sung, wrap_w)
+                            // (egui merges same-coloured letters into one section, so hide by letter.)
+                            let hide = if lift { sw.word } else { (0, 0) };
+                            sweep_job_hiding(&line.text, font.clone(), lh, base, a, sung, wrap_w, hide)
                         } else {
                             plain_job(&line.text, font.clone(), lh, with_alpha(base, main_alpha), wrap_w)
                         };
                         let fx = ui.painter().add(egui::Shape::Noop);
-                        let r = ui.add(egui::Label::new(job.clone()).wrap().selectable(true).sense(Sense::click()));
+                        let galley = ui.painter().layout_job(job.clone());
+                        let r = ui.add(egui::Label::new(galley.clone()).selectable(true).sense(Sense::click()));
                         let mut shapes = Vec::new();
-                        // Soft light behind the sung words, stronger while a note is held.
-                        if active && sung > 0.0 {
-                            let glow_a = (0.07 + 0.13 * held) * a;
-                            let g = ui.painter().layout_job(sweep_job_dim(&line.text, font.clone(), lh, base, glow_a, sung, wrap_w, 0.0));
-                            let radius = 2.5 + 2.5 * held;
-                            for k in 0..8 {
-                                let off = Vec2::angled(k as f32 * std::f32::consts::TAU / 8.0) * radius;
-                                shapes.push(egui::Shape::galley(r.rect.min + off, g.clone(), base));
+                        if active && app.s.animations {
+                            let rects = glyph_rects(&galley, r.rect.min);
+                            let n = rects.len();
+                            // A soft light that follows the letter being sung.
+                            if sung > 0.0 && (sung as usize) < n {
+                                let gr = rects[sung as usize];
+                                shapes.push(theme::radial_blob_shape(gr.center(), size * (0.85 + 0.5 * held), with_alpha(base, (0.22 + 0.25 * held) * a)));
+                            }
+                            if lift && sw.word.0 < n {
+                                // The held word: bigger, breathing, with a glow behind it.
+                                let wr = rects[sw.word.0..sw.word.1.min(n)].iter().fold(Rect::NOTHING, |acc, r| acc.union(*r));
+                                let breathe = 0.5 + 0.5 * (now_t as f32 * 5.0).sin();
+                                let scale = 1.0 + held * (0.05 + 0.04 * breathe);
+                                shapes.push(theme::radial_blob_shape(wr.center(), wr.width() * 0.6 + size * 0.7, with_alpha(base, 0.32 * held * a)));
+                                let word: String = line.text.chars().skip(sw.word.0).take(sw.word.1 - sw.word.0).collect();
+                                let big = theme::black((size * scale).round());
+                                let local = sung - sw.word.0 as f32;
+                                let wg = ui.painter().layout_job(sweep_job(&word, big.clone(), size * scale * 1.16, base, a, local, f32::INFINITY));
+                                // Grow from the word's left edge (rightward and both up and down), so the space before it stays.
+                                let at = Pos2::new(wr.left(), wr.center().y - wg.size().y / 2.0);
+                                // A gentle bloom, then the word itself, above the line.
+                                let bloom = ui.painter().layout_job(sweep_job_dim(&word, big, size * scale * 1.16, base, 0.18 * held * a, local, f32::INFINITY, 0.0));
+                                let top = ui.painter().clone();
+                                for k in 0..6 {
+                                    let off = Vec2::angled(k as f32 * std::f32::consts::TAU / 6.0) * (2.0 + 3.0 * held);
+                                    top.galley(at + off, bloom.clone(), base);
+                                }
+                                top.galley(at, wg, base);
+                                app.wants_fast = true;
                             }
                         }
                         if r.hovered() {
@@ -671,31 +691,95 @@ fn glide(ctx: &egui::Context, id: Id, target: f32, dur: f64, reset: Option<f32>)
 
 /// How many characters of a line have been sung. LRCLIB times whole lines, so the pace within a
 /// line is estimated: spread evenly over the time words usually take, capped by the next line.
-pub fn sung_chars(text: &str, start: u64, next: u64, pos: u64) -> f32 {
-    sweep(text, start, next, pos).0
+pub fn sung_chars(line: &crate::lyrics::Line, next: u64, pos: u64) -> f32 {
+    sweep(line, next, pos).sung
 }
 
-/// Estimated progress through a line: (characters sung, how strongly a held last word is being
-/// held, 0..1). Lyrics are timed per line, so words before the last get a natural singing pace
-/// (~0.38 s each, at most 70% of the line) and the last word stretches over the rest: a held
-/// note sweeps slowly instead of racing ahead and waiting.
-pub fn sweep(text: &str, start: u64, next: u64, pos: u64) -> (f32, f32) {
-    let n = text.chars().count() as f32;
-    let total = next.saturating_sub(start).clamp(400, 15_000) as f32;
-    let t = pos.saturating_sub(start) as f32;
-    let trimmed = text.trim_end();
-    let last_start = trimmed.rfind(char::is_whitespace).map(|i| trimmed[..=i].chars().count()).unwrap_or(0) as f32;
-    let words = text.split_whitespace().count().max(1) as f32;
-    let body = ((words - 1.0) * 380.0).min(total * 0.7);
-    let last = (total - body - 250.0).max(300.0);
-    if t < body {
-        return (last_start * t / body, 0.0);
-    }
-    let k = ((t - body) / last).clamp(0.0, 1.0);
-    // Only a genuinely long last word counts as held: it eases in, then out at the end.
-    let held = if last > 1200.0 { ((t - body) / 400.0).min(1.0) * (1.0 - ((k - 0.85) / 0.15).max(0.0)) } else { 0.0 };
-    (last_start + (n - last_start) * k, held.clamp(0.0, 1.0))
+/// Where the singing is inside a line.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Sweep {
+    /// Characters sung so far (fractional: the current letter is part-way).
+    pub sung: f32,
+    /// How strongly a note is being held right now, 0..1.
+    pub held: f32,
+    /// The word being sung: [start, end) in characters.
+    pub word: (usize, usize),
 }
+
+/// Progress through a line. With word timings from the lyrics, it's exact. Otherwise it's
+/// estimated: each word gets a natural length (longer words longer), and only when the spare
+/// time looks like a held note (0.6–3.5 s) does the last word stretch; a longer gap is a pause,
+/// so the line simply finishes and waits.
+pub fn sweep(line: &crate::lyrics::Line, next: u64, pos: u64) -> Sweep {
+    let text = &line.text;
+    let n = text.chars().count();
+    let starts: Vec<usize> = std::iter::once(0).chain(text.char_indices().filter(|(_, c)| *c == ' ').map(|(i, _)| text[..i].chars().count() + 1)).collect();
+    let word_end = |k: usize| starts.get(k + 1).map(|s| s.saturating_sub(1)).unwrap_or(n);
+    let natural = |k: usize| 260.0 + 70.0 * (word_end(k) - starts[k]) as f32;
+    let start = line.ms;
+    let line_end = next.max(start + 400).min(start + 15_000);
+    // (word index, ms into the word, the word's length in ms)
+    let (k, into, len) = if line.words.len() >= 2 {
+        let k = line.words.iter().rposition(|(t, _)| *t <= pos);
+        let Some(k) = k else { return Sweep::default() };
+        let t0 = line.words[k].0;
+        let t1 = line.words.get(k + 1).map(|w| w.0).unwrap_or(line_end).max(t0 + 1);
+        let k = starts.iter().position(|s| *s == line.words[k].1).unwrap_or(k.min(starts.len() - 1));
+        (k, pos.saturating_sub(t0) as f32, (t1 - t0) as f32)
+    } else {
+        let total = (line_end - start) as f32 - 250.0;
+        let nat: Vec<f32> = (0..starts.len()).map(natural).collect();
+        let sum: f32 = nat.iter().sum();
+        let extra = total - sum;
+        let lens: Vec<f32> = if extra < 600.0 {
+            // Tight line: spread the words over it.
+            nat.iter().map(|d| d * (total.max(300.0) / sum)).collect()
+        } else if extra <= 3_500.0 {
+            // A held last note.
+            let mut v = nat.clone();
+            if let Some(l) = v.last_mut() {
+                *l += extra;
+            }
+            v
+        } else {
+            // A pause after the line: sing at a natural pace, then wait.
+            nat
+        };
+        let t = pos.saturating_sub(start) as f32;
+        let mut acc = 0.0;
+        let mut found = (starts.len() - 1, lens.last().copied().unwrap_or(1.0), lens.last().copied().unwrap_or(1.0));
+        for (k, d) in lens.iter().enumerate() {
+            if t < acc + d {
+                found = (k, t - acc, *d);
+                break;
+            }
+            acc += d;
+        }
+        if t >= lens.iter().sum::<f32>() {
+            return Sweep { sung: n as f32, held: 0.0, word: (starts[starts.len() - 1], n) };
+        }
+        found
+    };
+    let (ws, we) = (starts[k], word_end(k));
+    let kf = (into / len.max(1.0)).clamp(0.0, 1.0);
+    // Held: the word is lasting longer than it naturally would. Eases in, and out at its end.
+    let over = (into - natural(k)) / 300.0;
+    let held = if len > natural(k) + 600.0 { over.clamp(0.0, 1.0) * (1.0 - ((kf - 0.88) / 0.12).clamp(0.0, 1.0)) } else { 0.0 };
+    Sweep { sung: ws as f32 + (we - ws) as f32 * kf, held, word: (ws, we) }
+}
+
+/// Screen rectangles of each glyph in a laid-out galley, in character order.
+fn glyph_rects(galley: &egui::Galley, origin: Pos2) -> Vec<Rect> {
+    let mut v = Vec::new();
+    for row in &galley.rows {
+        for g in &row.row.glyphs {
+            let min = origin + row.pos.to_vec2() + Vec2::new(g.pos.x, g.pos.y - g.font_ascent);
+            v.push(Rect::from_min_size(min, Vec2::new(g.advance_width, g.font_height)));
+        }
+    }
+    v
+}
+
 
 fn plain_job(text: &str, font: egui::FontId, line_height: f32, color: Color32, wrap: f32) -> egui::text::LayoutJob {
     let mut job = egui::text::LayoutJob::single_section(
@@ -709,6 +793,22 @@ fn plain_job(text: &str, font: egui::FontId, line_height: f32, color: Color32, w
 /// Per-character colours: sung characters bright, a soft three-character edge, the rest dim.
 fn sweep_job(text: &str, font: egui::FontId, line_height: f32, base: Color32, alpha: f32, sung: f32, wrap: f32) -> egui::text::LayoutJob {
     sweep_job_dim(text, font, line_height, base, alpha, sung, wrap, 0.62)
+}
+
+/// Like `sweep_job`, with the characters in `hide` drawn invisible (a held word drawn on top).
+#[allow(clippy::too_many_arguments)]
+fn sweep_job_hiding(text: &str, font: egui::FontId, line_height: f32, base: Color32, alpha: f32, sung: f32, wrap: f32, hide: (usize, usize)) -> egui::text::LayoutJob {
+    let mut job = egui::text::LayoutJob::default();
+    job.wrap.max_width = wrap;
+    let dim = with_alpha(base, 0.62 * alpha);
+    let lit = with_alpha(base, alpha);
+    let mut buf = [0u8; 4];
+    for (ci, ch) in text.chars().enumerate() {
+        let f = ((sung - ci as f32) / 3.0 + 0.5).clamp(0.0, 1.0);
+        let color = if (hide.0..hide.1).contains(&ci) { Color32::TRANSPARENT } else { theme::lerp_color(dim, lit, f * f * (3.0 - 2.0 * f)) };
+        job.append(ch.encode_utf8(&mut buf), 0.0, egui::TextFormat { font_id: font.clone(), color, line_height: Some(line_height), ..Default::default() });
+    }
+    job
 }
 
 /// `dim` is the brightness of not-yet-sung characters (0 = invisible, used for the glow layer).
@@ -1119,20 +1219,56 @@ fn player_column(app: &mut App, ui: &mut Ui, col: Rect, track: Option<&Track>) {
 #[cfg(test)]
 mod sweep_tests {
     use super::sweep;
+    use crate::lyrics::Line;
+
+    fn line(text: &str, words: Vec<(u64, usize)>) -> Line {
+        Line { ms: 0, text: text.into(), words }
+    }
 
     #[test]
-    fn held_last_word_sweeps_slowly() {
-        let text = "I will hold on"; // 4 words, last word starts at char 12
-        // A 6 s line: three words at a natural pace (1.14 s), then "on" stretches over the rest.
-        let (at_1s, held) = sweep(text, 0, 6000, 1000);
-        assert!(at_1s < 12.0 && held == 0.0);
-        let (mid_hold, held) = sweep(text, 0, 6000, 3500);
-        assert!(mid_hold > 12.0 && mid_hold < 14.0, "{mid_hold}");
-        assert!(held > 0.9);
-        assert!(sweep(text, 0, 6000, 6000).0 >= 13.9);
-        // A short line has no held note.
-        assert_eq!(sweep(text, 0, 1600, 1500).1, 0.0);
-        // A single word gets the whole line.
-        assert!(sweep("Ooooh", 0, 4000, 2000).0 > 1.0);
+    fn estimated_timing() {
+        let l = line("I will hold on", vec![]);
+        // Natural pace ≈ 1.8 s for four short words; a 4 s line leaves ~2 s: a held last note.
+        let s = sweep(&l, 4000, 3000);
+        assert_eq!(s.word, (12, 14));
+        assert!(s.sung > 12.0 && s.sung < 14.0, "{s:?}");
+        assert!(s.held > 0.5, "{s:?}");
+        // A 10 s line is mostly a pause: sung at a natural pace, then simply finished, no hold.
+        let s = sweep(&l, 10_000, 6000);
+        assert_eq!((s.sung, s.held), (14.0, 0.0));
+        // A tight line: no hold at all.
+        assert_eq!(sweep(&l, 1800, 1500).held, 0.0);
+    }
+
+    #[test]
+    fn exact_word_timing() {
+        let l = line("Hold on tight", vec![(0, 0), (400, 5), (3000, 8)]);
+        let s = sweep(&l, 3600, 1000);
+        assert_eq!(s.word, (5, 7));
+        assert!(s.held > 0.5, "on is held for 2.6 s: {s:?}");
+        assert!(s.sung > 5.0 && s.sung < 7.0);
+        assert_eq!(sweep(&l, 3600, 200).word, (0, 4));
+    }
+}
+
+#[cfg(test)]
+mod glyph_tests {
+    #[test]
+    fn glyphs_follow_characters() {
+        let ctx = eframe::egui::Context::default();
+        let mut out = None;
+        crate::theme::install_fonts(&ctx);
+        let mut full = ctx.run_ui(Default::default(), |_| {});
+        full.textures_delta.clear();
+        let mut full = ctx.run_ui(Default::default(), |ui| {
+            let job = super::sweep_job("Oh, static satellites", crate::theme::black(40.0), 46.0, eframe::egui::Color32::WHITE, 1.0, 5.0, f32::INFINITY);
+            let g = ui.painter().layout_job(job);
+            let rects = super::glyph_rects(&g, eframe::egui::Pos2::ZERO);
+            out = Some((g.job.text.chars().count(), rects.len(), rects.iter().map(|r| r.left()).collect::<Vec<_>>(), g.job.sections.len()));
+        });
+        full.textures_delta.clear();
+        let (chars, glyphs, xs, sections) = out.unwrap();
+        println!("chars {chars} glyphs {glyphs} sections {sections} xs {xs:?}");
+        assert_eq!(chars, glyphs);
     }
 }

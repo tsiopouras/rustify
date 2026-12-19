@@ -8,6 +8,35 @@ use serde::Deserialize;
 pub struct Line {
     pub ms: u64,
     pub text: String,
+    /// Word timings when the lyrics have them (enhanced LRC `<mm:ss.xx>`): (ms, first char index).
+    pub words: Vec<(u64, usize)>,
+}
+
+/// Strip enhanced-LRC word stamps (`<00:12.34>word`) from a line, keeping their timings.
+fn split_word_stamps(text: &str) -> (String, Vec<(u64, usize)>) {
+    let mut clean = String::new();
+    let mut words = Vec::new();
+    let mut rest = text;
+    while let Some(i) = rest.find('<') {
+        let Some(j) = rest[i..].find('>') else { break };
+        clean.push_str(&rest[..i]);
+        match parse_stamp(&rest[i + 1..i + j]) {
+            Some(ms) => words.push((ms, clean.trim_start().chars().count())),
+            None => clean.push_str(&rest[i..i + j + 1]),
+        }
+        rest = &rest[i + j + 1..];
+    }
+    clean.push_str(rest);
+    // Collapse the spaces left around removed stamps.
+    let text = clean.split_whitespace().collect::<Vec<_>>().join(" ");
+    // Re-anchor each stamp to the start of the word that follows it in the cleaned text.
+    let starts: Vec<usize> = std::iter::once(0).chain(text.char_indices().filter(|(_, c)| *c == ' ').map(|(i, _)| text[..i].chars().count() + 1)).collect();
+    let words = words
+        .into_iter()
+        .enumerate()
+        .filter_map(|(k, (ms, _))| starts.get(k).map(|c| (ms, *c)))
+        .collect();
+    (text, words)
 }
 
 #[derive(Clone, Debug)]
@@ -62,7 +91,8 @@ pub fn parse_lrc(text: &str) -> Vec<Line> {
             rest = stripped[end + 1..].trim_start();
         }
         for ms in stamps {
-            out.push(Line { ms, text: rest.trim().to_string() });
+            let (text, words) = split_word_stamps(rest.trim());
+            out.push(Line { ms, text, words });
         }
     }
     out.sort_by_key(|l| l.ms);
@@ -187,12 +217,20 @@ mod tests {
         assert_eq!(
             lines,
             vec![
-                Line { ms: 12_340, text: "First line".into() },
-                Line { ms: 15_500, text: "Repeated".into() },
-                Line { ms: 20_000, text: "".into() },
-                Line { ms: 62_003, text: "Repeated".into() },
+                Line { ms: 12_340, text: "First line".into(), words: vec![] },
+                Line { ms: 15_500, text: "Repeated".into(), words: vec![] },
+                Line { ms: 20_000, text: "".into(), words: vec![] },
+                Line { ms: 62_003, text: "Repeated".into(), words: vec![] },
             ]
         );
+    }
+
+    #[test]
+    fn word_stamps() {
+        let l = parse_lrc("[00:10.00]<00:10.00>Hold <00:10.40>on <00:11.00>tight");
+        assert_eq!(l[0].text, "Hold on tight");
+        assert_eq!(l[0].words, vec![(10_000, 0), (10_400, 5), (11_000, 8)]);
+        assert!(parse_lrc("[00:01.00]plain line")[0].words.is_empty());
     }
 
     #[test]
