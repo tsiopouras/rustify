@@ -6,7 +6,7 @@ export const DOWNLOAD_URL = '/Rustify.exe'
 export const GITHUB_URL = 'https://github.com/tsiopouras/rustify'
 // From the Rustify team's side-by-side test against the official Spotify desktop app.
 export const MEMORY_TIMES = 10
-export const CPU_LESS = 63
+export const CPU_LESS = 64
 
 export const BLUE_LIGHT = '#4fc3f7'
 export const BLUE_DEEP = '#1e6be5'
