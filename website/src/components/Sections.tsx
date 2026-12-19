@@ -231,7 +231,7 @@ function Download() {
         </Reveal>
         <Reveal delay={0.2}>
           <p style={{ fontFamily: sans, fontSize: '17px', color: 'rgba(255,255,255,0.8)', margin: '20px auto 0', maxWidth: '480px', lineHeight: 1.5 }}>
-            For your PC and your phone. One file each: open it and sign in.
+            Windows, macOS, Linux and Android. One download each: open it and sign in.
           </p>
         </Reveal>
         <Reveal delay={0.3}>
@@ -253,6 +253,8 @@ function Download() {
           New apps aren't known to Windows yet. If SmartScreen appears, click <b style={{ color: 'rgba(255,255,255,0.7)' }}>More info → Run anyway</b>.
           <br />
           On Android, open the file and allow your browser to <b style={{ color: 'rgba(255,255,255,0.7)' }}>install unknown apps</b> when asked.
+          <br />
+          On a Mac, the first time, right-click Rustify and choose <b style={{ color: 'rgba(255,255,255,0.7)' }}>Open</b> (it isn't from the App Store). On Linux, unpack it and run <b style={{ color: 'rgba(255,255,255,0.7)' }}>./install.sh</b>.
         </Reveal>
       </div>
     </section>

@@ -4,3 +4,4 @@ dist
 public/Rustify.exe
 *.tsbuildinfo
 public/Rustify.apk
+public/Rustify-linux-x86_64.tar.gz

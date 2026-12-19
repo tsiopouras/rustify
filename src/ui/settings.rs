@@ -729,8 +729,10 @@ pub fn settings(app: &mut App, ui: &mut Ui) {
                 app.act(Action::OpenExternal(config_dir().display().to_string()));
             }
         });
+        // Windows (registry) and Linux (an autostart entry); not macOS, where that entry means nothing.
+        let label = if cfg!(windows) { "Start with Windows" } else { "Start when you sign in" };
         let mut on_start = *app.startup_enabled.get_or_insert_with(crate::startup::is_enabled);
-        if switch_row(ui, &pal, "Start with Windows", "Open Rustify minimized when you sign in to your PC.", &mut on_start) {
+        if !cfg!(target_os = "macos") && switch_row(ui, &pal, label, "Open Rustify minimized when you sign in to your computer.", &mut on_start) {
             match crate::startup::set(on_start) {
                 Ok(()) => {
                     app.startup_enabled = Some(on_start);

@@ -114,7 +114,7 @@ export default function Hero() {
           initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={{ duration: 0.8, delay: 0.72 }}
           style={{ ...label, marginTop: '16px', fontSize: '10px', color: 'rgba(255,255,255,0.5)' }}
         >
-          v{VERSION} · Windows 10 &amp; 11 · Android 8+ · Free
+          v{VERSION} · Free · Windows, macOS, Linux &amp; Android
         </motion.span>
       </motion.div>
 

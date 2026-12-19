@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Rustify
+GenericName=Music player
+Comment=Your Spotify library in a native Rust player
+Exec=rustify %U
+Icon=rustify
+Terminal=false
+Categories=AudioVideo;Audio;Player;Music;
+Keywords=music;spotify;lyrics;player;
+StartupWMClass=rustify

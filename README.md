@@ -20,7 +20,7 @@
 
 ---
 
-Rustify is a music player for your **real Spotify account**, for **Windows and Android**, written entirely in Rust. Your playlists, Liked Songs, albums, artists and podcasts appear exactly as they are on Spotify, and every change you make in Rustify is saved to your account. No Premium? **Free mode** streams full-length songs from Audius with no account at all.
+Rustify is a music player for your **real Spotify account**, for **Windows, macOS, Linux and Android**, written entirely in Rust. Your playlists, Liked Songs, albums, artists and podcasts appear exactly as they are on Spotify, and every change you make in Rustify is saved to your account. No Premium? **Free mode** streams full-length songs from Audius with no account at all.
 
 **10× less memory and 64% less CPU than the official Spotify desktop app** in our side-by-side test. One small `.exe`, with no installer and no telemetry.
 
@@ -89,7 +89,11 @@ Rustify is a music player for your **real Spotify account**, for **Windows and A
 Download from **[rustify.pages.dev](https://rustify.pages.dev)**:
 
 - **Windows:** `Rustify.exe`. Run it; there's no installer. Windows SmartScreen may warn about a new, unsigned app: choose **More info → Run anyway**.
+- **macOS:** `Rustify-macOS.zip` (macOS 11 or newer, one app for Apple Silicon and Intel). Unzip, drag **Rustify** to Applications, then right-click it → **Open** the first time, because the app isn't notarized by Apple.
+- **Linux:** `Rustify-linux-x86_64.tar.gz` (64-bit, glibc 2.31 or newer: Ubuntu 20.04+, Debian 11+, Fedora, Arch; X11 and Wayland). Unpack it and run `./install.sh` to add Rustify to your app menu, or run `./rustify` directly. It needs ALSA (`libasound2`), which every desktop already has.
 - **Android:** `Rustify.apk` (Android 8.0 or newer, 64-bit). Open it and allow your browser to install unknown apps when asked.
+
+**macOS and Linux differences:** the same app, built from the same Rust code. In Spotify mode Rustify drives the Spotify app or another Spotify Connect device, because the in-app player needs the Edge engine that only Windows ships. Free mode, your own files and the YouTube bridge play inside Rustify. Lock-screen media controls are Windows-only for now; Rustify's global shortcuts work everywhere.
 
 **Android differences:** the phone layout has tabs at the bottom and a mini player above them; everything else is the same app. In Spotify mode Rustify drives the **Spotify app** on your phone, because Spotify's in-app player (the Web Playback SDK) only runs on computers. Free mode plays inside Rustify. Desktop-only extras are left out: media keys, start with Windows, Discord status and the YouTube bridge.
 
@@ -173,6 +177,18 @@ sudo apt install mingw-w64
 
 ```bash
 cargo build --release --target x86_64-pc-windows-gnu
+```
+
+Linux, on Linux (install `libasound2-dev`, `libxkbcommon-dev`, `libwayland-dev` and `libx11-dev`, or your distro's equivalents, first):
+
+```bash
+cargo build --release
+```
+
+macOS, on a Mac with the Xcode command-line tools (`packaging` steps for the `.app` are in `.github/workflows/build.yml`):
+
+```bash
+cargo build --release --target aarch64-apple-darwin
 ```
 
 Android (`android/`, a NativeActivity wrapper around the same library), with the Android SDK, NDK and [`cargo-apk`](https://crates.io/crates/cargo-apk):

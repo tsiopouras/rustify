@@ -1,12 +1,14 @@
 import { useEffect, useState } from 'react'
 import { motion } from 'framer-motion'
-import { APK_SIZE, APK_URL, BLUE_DEEP, BLUE_LIGHT, BODY, DISPLAY, DOWNLOAD_URL, EXE_SIZE, VERSION } from '../brand'
+import { APK_SIZE, APK_URL, BLUE_DEEP, BLUE_LIGHT, BODY, DISPLAY, DOWNLOAD_URL, EXE_SIZE, LINUX_SIZE, LINUX_URL, MAC_URL, VERSION } from '../brand'
 
-type Platform = 'windows' | 'android'
+type Platform = 'windows' | 'macos' | 'linux' | 'android'
 
-/** Both platforms, the visitor's own first. */
+const ALL: Platform[] = ['windows', 'macos', 'linux', 'android']
+
+/** Every platform, the visitor's own first. */
 function ordered(mine: Platform | null): Platform[] {
-  return mine === 'android' ? ['android', 'windows'] : ['windows', 'android']
+  return mine ? [mine, ...ALL.filter((p) => p !== mine)] : ALL
 }
 
 /** The visitor's platform, to point them at the right download. */
@@ -14,7 +16,7 @@ function usePlatform(): Platform | null {
   const [p, setP] = useState<Platform | null>(null)
   useEffect(() => {
     const ua = navigator.userAgent
-    setP(/Android/i.test(ua) ? 'android' : /Windows/i.test(ua) ? 'windows' : null)
+    setP(/Android/i.test(ua) ? 'android' : /Windows/i.test(ua) ? 'windows' : /Mac OS X|Macintosh/i.test(ua) ? 'macos' : /Linux|X11/i.test(ua) ? 'linux' : null)
   }, [])
   return p
 }
@@ -67,6 +69,44 @@ export function AndroidIcon({ size = 22 }: { size?: number }) {
   )
 }
 
+/** A laptop with a rounded screen: Rustify's sign for the Mac version. */
+export function MacIcon({ size = 22 }: { size?: number }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true">
+      <defs>
+        <linearGradient id="mac-g" x1="0" y1="0" x2="1" y2="1">
+          <stop offset="0" stopColor={BLUE_LIGHT} />
+          <stop offset="1" stopColor={BLUE_DEEP} />
+        </linearGradient>
+      </defs>
+      <rect x="3.5" y="4" width="17" height="11.5" rx="2" fill="url(#mac-g)" />
+      <rect x="5.3" y="5.8" width="13.4" height="7.9" rx="0.9" fill="#061226" />
+      <path d="M1.5 17.5h21l-1.4 2.2a1.6 1.6 0 0 1-1.4.8H4.3a1.6 1.6 0 0 1-1.4-.8z" fill="url(#mac-g)" />
+      <rect x="10" y="17.5" width="4" height="1" rx="0.5" fill="#061226" />
+    </svg>
+  )
+}
+
+/** A friendly penguin (Rustify's own drawing) for the Linux version. */
+export function LinuxIcon({ size = 22 }: { size?: number }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" aria-hidden="true">
+      <defs>
+        <linearGradient id="tux-g" x1="0" y1="0" x2="1" y2="1">
+          <stop offset="0" stopColor={BLUE_LIGHT} />
+          <stop offset="1" stopColor={BLUE_DEEP} />
+        </linearGradient>
+      </defs>
+      <path d="M12 1.8c-3.1 0-4.9 2.6-4.9 6 0 1.4-.6 2.6-1.5 3.9C4.4 13.4 3.6 15.4 3.6 17.5c0 2.6 3.6 4.7 8.4 4.7s8.4-2.1 8.4-4.7c0-2.1-.8-4.1-2-5.8-.9-1.3-1.5-2.5-1.5-3.9 0-3.4-1.8-6-4.9-6z" fill="url(#tux-g)" />
+      <ellipse cx="12" cy="15.6" rx="4.6" ry="5.3" fill="#e8f4ff" />
+      <circle cx="10.2" cy="7.4" r="1.15" fill="#e8f4ff" /><circle cx="13.8" cy="7.4" r="1.15" fill="#e8f4ff" />
+      <circle cx="10.4" cy="7.6" r="0.55" fill="#061226" /><circle cx="13.6" cy="7.6" r="0.55" fill="#061226" />
+      <path d="M10.4 9.6h3.2L12 11.2z" fill="#f6b23c" />
+      <path d="M5.6 21.2c.5-1.1 1.9-1.5 3.3-1.2l.4 1.8c-1.3.6-2.9.4-3.7-.6zM18.4 21.2c-.5-1.1-1.9-1.5-3.3-1.2l-.4 1.8c1.3.6 2.9.4 3.7-.6z" fill="#f6b23c" />
+    </svg>
+  )
+}
+
 function Arrow({ size = 16 }: { size?: number }) {
   return (
     <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true">
@@ -76,6 +116,8 @@ function Arrow({ size = 16 }: { size?: number }) {
 }
 
 const PLATFORMS = {
+  macos: { name: 'macOS', url: MAC_URL, size: 'Universal', req: 'macOS 11+ · Apple Silicon & Intel', Icon: MacIcon, points: ['One app for Apple Silicon and Intel Macs', 'Sharp on Retina displays, media keys work', 'Free mode and your own files play in Rustify'] },
+  linux: { name: 'Linux', url: LINUX_URL, size: LINUX_SIZE, req: 'x86-64 · glibc 2.30+ · X11 & Wayland', Icon: LinuxIcon, points: ['Ubuntu 20.04+, Debian 11+, Fedora, Arch…', 'One-step installer adds it to your app menu', 'Free mode and your own files play in Rustify'] },
   windows: { name: 'Windows', url: DOWNLOAD_URL, size: EXE_SIZE, req: 'Windows 10 & 11 · 64-bit', Icon: WindowsIcon, points: ['Plays Spotify right inside Rustify', 'Media keys, lock screen and taskbar controls', 'One file, no installer'] },
   android: { name: 'Android', url: APK_URL, size: APK_SIZE, req: 'Android 8.0+ · 64-bit', Icon: AndroidIcon, points: ['Phone layout with full-screen lyrics', 'Drives the Spotify app, or plays Free mode itself', 'Your stats, Rewind and Shield in your pocket'] },
 }
@@ -93,12 +135,24 @@ function Shine({ on }: { on: boolean }) {
   )
 }
 
-/** Hero: two glass buttons with their platform's icon. */
+/** Hero: a big button for the visitor's platform, and the others underneath. */
 export function HeroDownloads() {
-  const mine = usePlatform()
+  const mine = usePlatform() ?? 'windows'
+  const others = ALL.filter((p) => p !== mine)
   return (
-    <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'center', gap: 14 }}>
-      {ordered(mine).map((key) => <HeroButton key={key} k={key} mine={mine === key} />)}
+    <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 14 }}>
+      <HeroButton k={mine} mine />
+      <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'center', alignItems: 'center', gap: '6px 16px', fontFamily: BODY, fontSize: 13, color: 'rgba(255,255,255,0.55)' }}>
+        <span>Also for</span>
+        {others.map((k) => {
+          const P = PLATFORMS[k]
+          return (
+            <motion.a key={k} href={P.url} download whileHover={{ y: -2, color: '#fff' }} style={{ display: 'inline-flex', alignItems: 'center', gap: 6, color: 'rgba(255,255,255,0.8)', textDecoration: 'none' }}>
+              <P.Icon size={16} /> {P.name}
+            </motion.a>
+          )
+        })}
+      </div>
     </div>
   )
 }
@@ -145,7 +199,7 @@ function HeroButton({ k, mine }: { k: Platform; mine: boolean }) {
 export function DownloadCards() {
   const mine = usePlatform()
   return (
-    <div className="grid md:grid-cols-2" style={{ gap: 22, maxWidth: 880, margin: '44px auto 0', textAlign: 'left' }}>
+    <div className="grid sm:grid-cols-2" style={{ gap: 22, maxWidth: 880, margin: '44px auto 0', textAlign: 'left' }}>
       {ordered(mine).map((k, i) => <Card key={k} k={k} mine={mine === k} delay={i * 0.12} />)}
     </div>
   )
