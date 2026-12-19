@@ -3,7 +3,7 @@ import { animate, motion, useInView, useScroll, useTransform } from 'framer-moti
 import Logo from './Logo'
 import FeatureTour from './FeatureTour'
 import { Aurora } from './Hero'
-import { BLUE_DEEP, BLUE_LIGHT, BODY, CPU_LESS, DISPLAY, DOWNLOAD_URL, EXE_SIZE, GITHUB_URL, MEMORY_TIMES, VERSION } from '../brand'
+import { APK_SIZE, APK_URL, BLUE_DEEP, BLUE_LIGHT, BODY, CPU_LESS, DISPLAY, DOWNLOAD_URL, EXE_SIZE, GITHUB_URL, MEMORY_TIMES, VERSION } from '../brand'
 
 const serif = DISPLAY
 const sans = BODY
@@ -230,27 +230,35 @@ function Download() {
         </Reveal>
         <Reveal delay={0.2}>
           <p style={{ fontFamily: sans, fontSize: '17px', color: 'rgba(255,255,255,0.8)', margin: '20px auto 0', maxWidth: '480px', lineHeight: 1.5 }}>
-            One file. Double-click it and sign in.
+            For your PC and your phone. One file each: open it and sign in.
           </p>
         </Reveal>
         <Reveal delay={0.3}>
-          <motion.a
-            href={DOWNLOAD_URL}
-            download
-            whileHover={{ scale: 1.04, boxShadow: '0 0 60px rgba(79,195,247,0.55)' }}
-            whileTap={{ scale: 0.97 }}
-            style={{ display: 'inline-block', marginTop: '40px', padding: '26px 66px', borderRadius: '50%', background: `linear-gradient(135deg, ${BLUE_LIGHT}, ${BLUE_DEEP})`, color: '#fff', textDecoration: 'none', fontSize: '12.5px', fontWeight: 600, letterSpacing: '0.22em', textTransform: 'uppercase', fontFamily: sans, boxShadow: '0 0 34px rgba(30,107,229,0.45)' }}
-          >
-            Download Rustify
-          </motion.a>
-          <div style={{ fontFamily: sans, fontSize: '11px', letterSpacing: '0.16em', textTransform: 'uppercase', color: 'rgba(255,255,255,0.55)', marginTop: '20px' }}>
-            Version {VERSION} · {EXE_SIZE} · Windows 10 &amp; 11 (64-bit)
+          <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'center', gap: '28px 36px', marginTop: '40px' }}>
+            {[
+              { href: DOWNLOAD_URL, text: 'Download for Windows', meta: `${EXE_SIZE} · Windows 10 & 11 (64-bit)` },
+              { href: APK_URL, text: 'Download for Android', meta: `${APK_SIZE} · Android 8.0+ (64-bit)` },
+            ].map((b) => (
+              <div key={b.text} style={{ display: 'flex', flexDirection: 'column', alignItems: 'center' }}>
+                <motion.a
+                  href={b.href}
+                  download
+                  whileHover={{ scale: 1.04, boxShadow: '0 0 60px rgba(79,195,247,0.55)' }}
+                  whileTap={{ scale: 0.97 }}
+                  style={{ display: 'inline-block', padding: '26px 52px', borderRadius: '50%', background: `linear-gradient(135deg, ${BLUE_LIGHT}, ${BLUE_DEEP})`, color: '#fff', textDecoration: 'none', fontSize: '12px', fontWeight: 600, letterSpacing: '0.2em', textTransform: 'uppercase', fontFamily: sans, boxShadow: '0 0 34px rgba(30,107,229,0.45)' }}
+                >
+                  {b.text}
+                </motion.a>
+                <div style={{ fontFamily: sans, fontSize: '11px', letterSpacing: '0.14em', textTransform: 'uppercase', color: 'rgba(255,255,255,0.55)', marginTop: '16px' }}>{b.meta}</div>
+              </div>
+            ))}
           </div>
+          <div style={{ fontFamily: sans, fontSize: '11px', letterSpacing: '0.16em', textTransform: 'uppercase', color: 'rgba(255,255,255,0.4)', marginTop: '18px' }}>Version {VERSION}</div>
         </Reveal>
         <div className="grid md:grid-cols-2" style={{ gap: '18px', maxWidth: '820px', margin: '60px auto 0', textAlign: 'left' }}>
           {[
-            { t: 'Spotify mode', d: 'Your real library, played inside Rustify. Needs Spotify Premium and a free Spotify developer app (Spotify\'s rule since February 2026). Setup takes a few minutes.', link: { href: `${GITHUB_URL}#getting-started`, text: 'Setup guide' } },
-            { t: 'Free mode', d: 'Needs nothing. Full songs from Audius, your own music files, and the optional YouTube bridge. Playlists stay on your PC.' },
+            { t: 'Spotify mode', d: 'Your real library. Needs Spotify Premium and a free Spotify developer app (Spotify\'s rule since February 2026). On Windows it plays inside Rustify; on Android, Rustify drives the Spotify app (Spotify\'s in-app player only runs on computers).', link: { href: `${GITHUB_URL}#getting-started`, text: 'Setup guide' } },
+            { t: 'Free mode', d: 'Needs nothing. Full songs from Audius and your own music files, played by Rustify itself, plus the optional YouTube bridge on Windows. Playlists stay on your device.' },
           ].map((m, i) => (
             <Reveal key={m.t} delay={0.1 * i} style={{ padding: '26px 26px', borderRadius: '22px', background: 'rgba(0,0,0,0.35)', border: '1px solid rgba(255,255,255,0.12)', backdropFilter: 'blur(14px)' }}>
               <div style={{ fontFamily: serif, fontSize: '20px', fontWeight: 600 }}>{m.t}</div>
@@ -261,6 +269,8 @@ function Download() {
         </div>
         <Reveal delay={0.2} style={{ fontFamily: sans, fontSize: '12.5px', color: 'rgba(255,255,255,0.45)', marginTop: '28px', lineHeight: 1.6 }}>
           New apps aren't known to Windows yet. If SmartScreen appears, click <b style={{ color: 'rgba(255,255,255,0.7)' }}>More info → Run anyway</b>.
+          <br />
+          On Android, open the file and allow your browser to <b style={{ color: 'rgba(255,255,255,0.7)' }}>install unknown apps</b> when asked.
         </Reveal>
       </div>
     </section>

@@ -20,7 +20,7 @@
 
 ---
 
-Rustify is a desktop music player for your **real Spotify account**, written entirely in Rust. Your playlists, Liked Songs, albums, artists and podcasts appear exactly as they are on Spotify, and every change you make in Rustify is saved to your account. No Premium? **Free mode** streams full-length songs from Audius with no account at all.
+Rustify is a music player for your **real Spotify account**, for **Windows and Android**, written entirely in Rust. Your playlists, Liked Songs, albums, artists and podcasts appear exactly as they are on Spotify, and every change you make in Rustify is saved to your account. No Premium? **Free mode** streams full-length songs from Audius with no account at all.
 
 **10× less memory and 64% less CPU than the official Spotify desktop app** in our side-by-side test. One small `.exe`, with no installer and no telemetry.
 
@@ -86,7 +86,12 @@ Rustify is a desktop music player for your **real Spotify account**, written ent
 
 ### 1. Download
 
-Grab **`Rustify.exe`** from the [latest release](../../releases/latest) and run it. There's no installer. Windows SmartScreen may warn about a new, unsigned app: choose **More info → Run anyway**.
+Download from **[rustify.pages.dev](https://rustify.pages.dev)**:
+
+- **Windows:** `Rustify.exe`. Run it; there's no installer. Windows SmartScreen may warn about a new, unsigned app: choose **More info → Run anyway**.
+- **Android:** `Rustify.apk` (Android 8.0 or newer, 64-bit). Open it and allow your browser to install unknown apps when asked.
+
+**Android differences:** the phone layout has tabs at the bottom and a mini player above them; everything else is the same app. In Spotify mode Rustify drives the **Spotify app** on your phone, because Spotify's in-app player (the Web Playback SDK) only runs on computers. Free mode plays inside Rustify. Desktop-only extras are left out: media keys, start with Windows, Discord status and the YouTube bridge.
 
 ### 2. Pick how you listen
 
@@ -170,7 +175,20 @@ sudo apt install mingw-w64
 cargo build --release --target x86_64-pc-windows-gnu
 ```
 
+Android (`android/`, a NativeActivity wrapper around the same library), with the Android SDK, NDK and [`cargo-apk`](https://crates.io/crates/cargo-apk):
+
+```bash
+rustup target add aarch64-linux-android
+```
+
+```bash
+cd android && cargo apk build --release
+```
+
+Set `CARGO_APK_RELEASE_KEYSTORE` and `CARGO_APK_RELEASE_KEYSTORE_PASSWORD` to sign with your own key; updates install over an earlier version only when signed with the same key.
+
 - `cargo test` runs the unit tests.
+- `RUSTIFY_PHONE=1` (debug builds) lets the window shrink to phone size to try the phone layout.
 - `tools/mock_spotify.py` is a stand-in Spotify API for exercising the UI without an account. *Debug* builds read `RUSTIFY_API_BASE` and the other `RUSTIFY_*_BASE` variables to point at it. Release builds always talk to the real services.
 - `RUSTIFY_FPS=1` prints frame rate and UI time per frame, for checking CPU use.
 

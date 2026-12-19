@@ -9,8 +9,9 @@ npm run dev        # http://localhost:5173
 
 ## Deploying
 
-1. Copy the release build next to the page, so the Download buttons work:
+1. Copy the release builds next to the page, so the Download buttons work:
    `cp ../target/x86_64-pc-windows-gnu/release/rustify.exe public/Rustify.exe`
+   `cp ../target/release/apk/Rustify.apk public/Rustify.apk`
 2. `npm run build`. The `dist/` folder is the whole site; host it anywhere static
    (Cloudflare Pages / Workers, Netlify, GitHub Pages).
 

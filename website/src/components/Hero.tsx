@@ -1,7 +1,7 @@
 import { useRef } from 'react'
 import { motion, useScroll, useTransform } from 'framer-motion'
 import Logo from './Logo'
-import { BLUE_DEEP, BLUE_LIGHT, BODY, DISPLAY, DOWNLOAD_URL, EXE_SIZE, GITHUB_URL, VERSION } from '../brand'
+import { APK_URL, BLUE_DEEP, BLUE_LIGHT, BODY, DISPLAY, DOWNLOAD_URL, GITHUB_URL, VERSION } from '../brand'
 
 const label: React.CSSProperties = {
   fontSize: '10.5px', fontWeight: 500, letterSpacing: '0.16em', textTransform: 'uppercase',
@@ -102,22 +102,29 @@ export default function Hero() {
           Your Spotify library in a native Rust player. Ten times lighter on memory, with lyrics that move like the music.
         </motion.p>
 
-        {/* Oval button — true ellipse via border-radius: 50% */}
-        <motion.a
-          href={DOWNLOAD_URL}
-          download
+        {/* Oval buttons — true ellipses via border-radius: 50% */}
+        <motion.div
           initial={{ opacity: 0, y: 18 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.8, delay: 0.58, ease: 'easeOut' }}
-          whileHover={{ backgroundColor: 'rgba(255,255,255,0.12)' }}
-          whileTap={{ scale: 0.97 }}
-          style={{ marginTop: '38px', padding: '20px 58px', borderRadius: '50%', border: '1px solid rgba(255,255,255,0.6)', color: '#fff', textDecoration: 'none', fontSize: '12px', fontWeight: 500, letterSpacing: '0.22em', textTransform: 'uppercase', fontFamily: BODY, backgroundColor: 'rgba(255,255,255,0)' }}
+          style={{ marginTop: '38px', display: 'flex', flexWrap: 'wrap', justifyContent: 'center', gap: '14px' }}
         >
-          Download for Windows
-        </motion.a>
+          {[{ href: DOWNLOAD_URL, text: 'Windows' }, { href: APK_URL, text: 'Android' }].map((b) => (
+            <motion.a
+              key={b.text}
+              href={b.href}
+              download
+              whileHover={{ backgroundColor: 'rgba(255,255,255,0.12)' }}
+              whileTap={{ scale: 0.97 }}
+              style={{ padding: '20px 52px', borderRadius: '50%', border: '1px solid rgba(255,255,255,0.6)', color: '#fff', textDecoration: 'none', fontSize: '12px', fontWeight: 500, letterSpacing: '0.22em', textTransform: 'uppercase', fontFamily: BODY, backgroundColor: 'rgba(255,255,255,0)' }}
+            >
+              {b.text}
+            </motion.a>
+          ))}
+        </motion.div>
         <motion.span
           initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={{ duration: 0.8, delay: 0.72 }}
           style={{ ...label, marginTop: '16px', fontSize: '10px', color: 'rgba(255,255,255,0.5)' }}
         >
-          v{VERSION} · {EXE_SIZE} · Windows 10 &amp; 11 · No installer
+          v{VERSION} · Windows 10 &amp; 11 · Android 8+ · Free
         </motion.span>
       </motion.div>
 

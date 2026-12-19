@@ -3,3 +3,4 @@ dist
 # The app itself is copied in at deploy time (see README), not committed.
 public/Rustify.exe
 *.tsbuildinfo
+public/Rustify.apk
