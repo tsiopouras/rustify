@@ -320,8 +320,8 @@ impl<S: Source> Source for Fx<S> {
 
 /// Volume levelling: a gain that brings the song's loudness (RMS of its first 45 s, quiet
 /// parts ignored) to a common level. Returns 1.0 if it can't be measured.
-pub fn level_gain(bytes: &[u8]) -> f32 {
-    let Ok(dec) = rodio::Decoder::new(std::io::Cursor::new(bytes.to_vec())) else { return 1.0 };
+pub fn level_gain(media: &crate::free::Media) -> f32 {
+    let Some(dec) = media.open().ok().and_then(|r| rodio::Decoder::new(r).ok()) else { return 1.0 };
     let rate = dec.sample_rate().get() as usize * dec.channels().get() as usize;
     let (mut sum, mut n) = (0f64, 0usize);
     let mut block = (0f64, 0usize);

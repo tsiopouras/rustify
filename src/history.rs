@@ -110,6 +110,10 @@ pub struct Summary {
     pub top_day: Option<(NaiveDate, u64)>,
     pub longest_streak: u32,
     pub first_song: Option<Play>,
+    /// Minutes per calendar month, January first.
+    pub months: [u64; 12],
+    /// The song played most times within one day: (day, the song, how many times).
+    pub repeat_day: Option<(NaiveDate, Ranked, u32)>,
 }
 
 fn rank(map: HashMap<String, Ranked>) -> Vec<Ranked> {
@@ -122,6 +126,7 @@ pub fn summarize(all: &[Play], period: &[Play]) -> Summary {
     let mut s = Summary::default();
     let (mut songs, mut artists, mut albums, mut pods) = (HashMap::new(), HashMap::new(), HashMap::new(), HashMap::new());
     let mut days: HashMap<NaiveDate, u64> = HashMap::new();
+    let mut day_song: HashMap<(NaiveDate, &str), u32> = HashMap::new();
     let mut total_ms = 0u64;
     for p in period {
         total_ms += p.ms;
@@ -145,6 +150,14 @@ pub fn summarize(all: &[Play], period: &[Play]) -> Summary {
             s.hours[t.hour() as usize] += p.ms / 60_000;
             s.weekdays[t.weekday().num_days_from_monday() as usize] += p.ms / 60_000;
             *days.entry(t.date_naive()).or_default() += p.ms / 60_000;
+            s.months[t.month0() as usize] += p.ms / 60_000;
+            if !p.podcast {
+                let n = day_song.entry((t.date_naive(), p.uri.as_str())).or_default();
+                *n += 1;
+                if s.repeat_day.as_ref().is_none_or(|(_, _, best)| *n > *best) {
+                    s.repeat_day = Some((t.date_naive(), Ranked { name: p.title.clone(), sub: p.artist.clone(), image: p.image.clone(), ..Default::default() }, *n));
+                }
+            }
         }
     }
     s.minutes = total_ms / 60_000;
@@ -255,6 +268,8 @@ mod tests {
         assert_eq!(s.songs[0].plays, 3);
         assert_eq!(s.artists[0].name, "X");
         assert_eq!(s.longest_streak, 3);
+        assert_eq!(s.months[2], 13);
+        assert_eq!(s.repeat_day.as_ref().map(|(_, r, n)| (r.name.as_str(), *n)), Some(("s1", 1)));
         assert_eq!(s.new_artists, 2);
         assert_eq!(summarize(&all, &all[2..]).new_artists, 1);
     }

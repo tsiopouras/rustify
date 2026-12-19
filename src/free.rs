@@ -259,18 +259,70 @@ pub fn search(shield: &Shield, q: &str) -> Result<Vec<FreeTrack>, String> {
     }
 }
 
+/// A song ready to decode. Files on disk (your music, offline copies) are read as they play
+/// rather than loaded whole, which keeps memory low for big lossless files.
+#[derive(Clone)]
+pub enum Media {
+    Mem(std::sync::Arc<Vec<u8>>),
+    File(std::path::PathBuf),
+}
+
+#[derive(Clone)]
+pub struct SharedBytes(std::sync::Arc<Vec<u8>>);
+
+impl AsRef<[u8]> for SharedBytes {
+    fn as_ref(&self) -> &[u8] {
+        &self.0
+    }
+}
+
+pub enum MediaReader {
+    Mem(std::io::Cursor<SharedBytes>),
+    File(std::io::BufReader<std::fs::File>),
+}
+
+impl std::io::Read for MediaReader {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        match self {
+            MediaReader::Mem(c) => c.read(buf),
+            MediaReader::File(f) => f.read(buf),
+        }
+    }
+}
+
+impl std::io::Seek for MediaReader {
+    fn seek(&mut self, pos: std::io::SeekFrom) -> std::io::Result<u64> {
+        match self {
+            MediaReader::Mem(c) => c.seek(pos),
+            MediaReader::File(f) => f.seek(pos),
+        }
+    }
+}
+
+impl Media {
+    pub fn open(&self) -> Result<MediaReader, String> {
+        Ok(match self {
+            Media::Mem(b) => MediaReader::Mem(std::io::Cursor::new(SharedBytes(b.clone()))),
+            Media::File(p) => MediaReader::File(std::io::BufReader::new(std::fs::File::open(p).map_err(|e| format!("Couldn't open the file ({e})."))?)),
+        })
+    }
+}
+
 /// The song's audio, ready to decode: a saved offline copy when there is one.
-pub fn fetch_audio(shield: &Shield, t: &FreeTrack) -> Result<Vec<u8>, String> {
+pub fn fetch_audio(shield: &Shield, t: &FreeTrack) -> Result<Media, String> {
     if t.source == Source::Local {
-        return std::fs::read(&t.id).map_err(|e| format!("Couldn't open the file ({e})."));
+        let p = std::path::PathBuf::from(&t.id);
+        return if p.is_file() { Ok(Media::File(p)) } else { Err("The file isn't there any more.".into()) };
     }
-    if let Ok(bytes) = std::fs::read(offline_path(t)) {
-        return Ok(bytes);
+    let offline = offline_path(t);
+    if offline.is_file() {
+        return Ok(Media::File(offline));
     }
-    match t.source {
-        Source::YouTube => youtube_audio(&t.id),
-        _ => crate::net::fetch_media(shield, &stream_url(t)?),
-    }
+    let bytes = match t.source {
+        Source::YouTube => youtube_audio(&t.id)?,
+        _ => crate::net::fetch_media(shield, &stream_url(t)?)?,
+    };
+    Ok(Media::Mem(std::sync::Arc::new(bytes)))
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -294,11 +346,11 @@ pub fn save_offline(shield: &Shield, t: &FreeTrack) -> Result<(), String> {
     if is_offline(t) {
         return Ok(());
     }
-    let bytes = fetch_audio(shield, t)?;
+    let Media::Mem(bytes) = fetch_audio(shield, t)? else { return Ok(()) };
     std::fs::create_dir_all(offline_dir()).map_err(|e| e.to_string())?;
     let p = offline_path(t);
     let tmp = p.with_extension("part");
-    std::fs::write(&tmp, bytes).map_err(|e| e.to_string())?;
+    std::fs::write(&tmp, bytes.as_slice()).map_err(|e| e.to_string())?;
     std::fs::rename(tmp, p).map_err(|e| e.to_string())
 }
 
@@ -471,9 +523,17 @@ fn youtube_list(link: &str) -> Result<(String, Vec<FreeTrack>), String> {
     }
 }
 
+static DATA_SAVER: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Sound quality setting: lower-bitrate streams where a source offers a choice.
+pub fn set_data_saver(on: bool) {
+    DATA_SAVER.store(on, Ordering::Relaxed);
+}
+
 /// The audio (AAC in MP4, which Rustify decodes) of a video, fetched by yt-dlp.
 fn youtube_audio(id: &str) -> Result<Vec<u8>, String> {
-    let out = ytdlp_run(&["-f", "bestaudio[ext=m4a]/bestaudio[acodec^=mp4a]", "-o", "-", &format!("https://www.youtube.com/watch?v={id}")])?;
+    let format = if DATA_SAVER.load(Ordering::Relaxed) { "worstaudio[ext=m4a]/worstaudio[acodec^=mp4a]" } else { "bestaudio[ext=m4a]/bestaudio[acodec^=mp4a]" };
+    let out = ytdlp_run(&["-f", format, "-o", "-", &format!("https://www.youtube.com/watch?v={id}")])?;
     if out.is_empty() {
         return Err("yt-dlp returned no audio for this video.".into());
     }

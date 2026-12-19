@@ -80,7 +80,6 @@ pub fn main_layout(app: &mut App, ui: &mut Ui) {
         });
 
     nowplaying::overlay(app, ui);
-    super::stats::rewind_overlay(app, ui.ctx());
     modals::show(app, ui.ctx());
 }
 

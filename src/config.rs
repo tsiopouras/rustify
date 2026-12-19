@@ -302,6 +302,8 @@ pub struct Settings {
     pub crossfade_secs: u32,
     pub karaoke: bool,
     pub visualizer: bool,
+    /// Stream at lower quality to save data (YouTube bridge).
+    pub data_saver: bool,
 }
 
 impl Default for Settings {
@@ -359,6 +361,7 @@ impl Default for Settings {
             crossfade_secs: 0,
             karaoke: false,
             visualizer: true,
+            data_saver: false,
         }
     }
 }

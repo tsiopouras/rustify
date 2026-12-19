@@ -240,8 +240,12 @@ pub enum Slide {
     TopArtists,
     TopSong,
     TopSongs,
+    OnRepeat,
     TopAlbum,
+    TopAlbums,
+    Months,
     Discoveries,
+    Clock,
     Personality,
     TopDay,
     TopPodcast,
@@ -256,6 +260,9 @@ pub struct RewindView {
     pub index: usize,
     pub shown_at: f64,
     pub paused: bool,
+    /// The slide before (its colours blend into this one's) and seconds since this one appeared.
+    pub prev: usize,
+    pub t: f32,
     /// A summary-card save in progress: the result arrives from the screenshot callback.
     pub saving: Option<std::sync::Arc<parking_lot::Mutex<Option<Result<std::path::PathBuf, String>>>>>,
 }
@@ -282,10 +289,20 @@ pub fn build_slides(s: &Summary, genres: Vec<String>, spotify: Option<(Vec<Strin
             v.push(Slide::TopSongs);
         }
     }
+    if s.repeat_day.as_ref().is_some_and(|(_, _, n)| *n >= 3) {
+        v.push(Slide::OnRepeat);
+    }
     if !s.albums.is_empty() {
         v.push(Slide::TopAlbum);
+        if s.albums.len() >= 3 {
+            v.push(Slide::TopAlbums);
+        }
+    }
+    if s.months.iter().filter(|m| **m > 0).count() >= 2 {
+        v.push(Slide::Months);
     }
     v.push(Slide::Discoveries);
+    v.push(Slide::Clock);
     v.push(Slide::Personality);
     if s.top_day.is_some() {
         v.push(Slide::TopDay);
@@ -320,7 +337,11 @@ pub fn rewind_overlay(app: &mut App, ctx: &egui::Context) {
         )
     });
     let go = |rw: &mut RewindView, to: usize| {
-        rw.index = to.min(rw.slides.len() - 1);
+        let to = to.min(rw.slides.len() - 1);
+        if to != rw.index {
+            rw.prev = rw.index;
+            rw.index = to;
+        }
         rw.shown_at = now;
     };
     if esc {
@@ -357,8 +378,11 @@ pub fn rewind_overlay(app: &mut App, ctx: &egui::Context) {
         ui.set_min_size(screen.size());
         let bg = ui.interact(screen, Id::unique("rewind_bg"), Sense::click());
         let pal = app.pal;
-        // Background: drifting colour fields, a different blend per slide.
-        let colors = slide_colors(rw.index);
+        // Background: drifting colour fields that blend into each slide's own palette.
+        let blend = ((now - rw.shown_at) / 0.9).clamp(0.0, 1.0) as f32;
+        let blend = blend * blend * (3.0 - 2.0 * blend);
+        let (from, to) = (slide_colors(rw.prev), slide_colors(rw.index));
+        let colors: [Color32; 3] = std::array::from_fn(|i| theme::lerp_color(from[i], to[i], blend));
         let p = ui.painter().clone();
         p.rect_filled(screen, 0, theme::lerp_color(colors[0], Color32::BLACK, 0.7));
         let t = now as f32;
@@ -390,6 +414,7 @@ pub fn rewind_overlay(app: &mut App, ctx: &egui::Context) {
         let mut c = ui.new_child(UiBuilder::new().max_rect(body).layout(Layout::top_down(Align::Center)));
         c.set_opacity(k);
         let slide = rw.slides[rw.index].clone();
+        rw.t = (now - rw.shown_at) as f32;
         let action = slide_body(app, &mut c, &rw, &slide, body);
         match action {
             SlideAction::Save(r) => {
@@ -449,20 +474,41 @@ fn line(ui: &mut Ui, text: &str, size: f32, alpha: f32) {
     ui.add(egui::Label::new(RichText::new(text).font(theme::semibold(size)).color(with_alpha(Color32::WHITE, alpha))).wrap());
 }
 
-fn cover(app: &mut App, ui: &mut Ui, url: Option<&str>, side: f32, round: bool) {
-    let (r, _) = ui.allocate_exact_size(Vec2::splat(side), Sense::hover());
+/// 0→1 over `dur` seconds after `delay`, eased out.
+fn appear(t: f32, delay: f32, dur: f32) -> f32 {
+    let k = ((t - delay) / dur).clamp(0.0, 1.0);
+    1.0 - (1.0 - k).powi(3)
+}
+
+/// A number counting up to `v` as the slide opens.
+fn count(v: u64, t: f32) -> String {
+    fmt_num((v as f64 * appear(t, 0.15, 1.4) as f64).round() as u64)
+}
+
+fn cover(app: &mut App, ui: &mut Ui, url: Option<&str>, side: f32, round: bool, t: f32) {
+    let (slot, _) = ui.allocate_exact_size(Vec2::splat(side), Sense::hover());
+    // Pops in with a small overshoot.
+    let k = ((t - 0.1) / 0.55).clamp(0.0, 1.0);
+    let pop = 1.0 + 2.2 * (k - 1.0).powi(3) + 1.2 * (k - 1.0).powi(2);
+    let r = Rect::from_center_size(slot.center(), Vec2::splat(side * (0.82 + 0.18 * pop)));
     ui.painter().rect_filled(r.translate(Vec2::new(0.0, 10.0)).shrink(6.0), 16, Color32::from_black_alpha(90));
     paint_art(app, ui, r, url, if round { (side / 2.0) as u8 } else { 14 }, if round { icon::USER } else { icon::MUSIC_NOTES });
 }
 
-fn top_list(app: &mut App, ui: &mut Ui, items: &[Ranked], right: impl Fn(&Ranked) -> String) {
+fn top_list(app: &mut App, ui: &mut Ui, items: &[Ranked], t: f32, right: impl Fn(&Ranked) -> String) {
     let w = ui.available_width().min(520.0);
     for (i, r) in items.iter().take(5).enumerate() {
-        let (rect, _) = ui.allocate_exact_size(Vec2::new(w, 64.0), Sense::hover());
-        let p = ui.painter().clone();
+        let (slot, _) = ui.allocate_exact_size(Vec2::new(w, 64.0), Sense::hover());
+        // Rows slide in one after another.
+        let k = appear(t, 0.2 + i as f32 * 0.12, 0.45);
+        let rect = slot.translate(Vec2::new((1.0 - k) * 40.0, 0.0));
+        let mut p = ui.painter().clone();
+        p.multiply_opacity(k);
         p.text(rect.left_center() + Vec2::new(14.0, 0.0), Align2::CENTER_CENTER, (i + 1).to_string(), theme::black(26.0), Color32::WHITE);
         let img = Rect::from_min_size(rect.left_top() + Vec2::new(40.0, 6.0), Vec2::splat(52.0));
-        paint_art(app, ui, img, r.image.as_deref(), 8, icon::MUSIC_NOTE);
+        if k > 0.05 {
+            paint_art(app, ui, Rect::from_center_size(img.center(), img.size() * (0.7 + 0.3 * k)), r.image.as_deref(), 8, icon::MUSIC_NOTE);
+        }
         let x = img.right() + 14.0;
         let tw = rect.right() - x - 80.0;
         let g = truncate_galley(ui, &r.name, theme::bold(17.0), Color32::WHITE, tw, &p.layout_no_wrap(r.name.clone(), theme::bold(17.0), Color32::WHITE));
@@ -497,7 +543,7 @@ fn slide_body(app: &mut App, ui: &mut Ui, rw: &RewindView, slide: &Slide, body: 
         Slide::Minutes => {
             top(ui, 300.0);
             line(ui, "This year you listened for", 22.0, 0.85);
-            big(ui, &fmt_num(s.minutes), 110.0);
+            big(ui, &count(s.minutes, rw.t), 110.0);
             line(ui, "minutes", 26.0, 0.95);
             ui.add_space(16.0);
             let days = s.minutes as f32 / 1440.0;
@@ -521,7 +567,7 @@ fn slide_body(app: &mut App, ui: &mut Ui, rw: &RewindView, slide: &Slide, body: 
             top(ui, 420.0);
             line(ui, "Your top artist", 22.0, 0.85);
             ui.add_space(14.0);
-            cover(app, ui, a.image.as_deref(), 200.0, true);
+            cover(app, ui, a.image.as_deref(), 200.0, true, rw.t);
             ui.add_space(14.0);
             big(ui, &a.name, 52.0);
             line(ui, &format!("{} minutes together · {} plays", fmt_num(a.ms / 60_000), a.plays), 18.0, 0.8);
@@ -531,14 +577,14 @@ fn slide_body(app: &mut App, ui: &mut Ui, rw: &RewindView, slide: &Slide, body: 
             line(ui, "Your top artists", 26.0, 0.9);
             ui.add_space(16.0);
             let items = s.artists.clone();
-            top_list(app, ui, &items, |r| format!("{} min", fmt_num(r.ms / 60_000)));
+            top_list(app, ui, &items, rw.t, |r| format!("{} min", fmt_num(r.ms / 60_000)));
         }
         Slide::TopSong => {
             let t = &s.songs[0];
             top(ui, 420.0);
             line(ui, "Your song of the year", 22.0, 0.85);
             ui.add_space(14.0);
-            cover(app, ui, t.image.as_deref(), 200.0, false);
+            cover(app, ui, t.image.as_deref(), 200.0, false, rw.t);
             ui.add_space(14.0);
             big(ui, &t.name, 46.0);
             line(ui, &t.sub, 20.0, 0.85);
@@ -550,14 +596,75 @@ fn slide_body(app: &mut App, ui: &mut Ui, rw: &RewindView, slide: &Slide, body: 
             line(ui, "Your top songs", 26.0, 0.9);
             ui.add_space(16.0);
             let items = s.songs.clone();
-            top_list(app, ui, &items, |r| format!("{} plays", r.plays));
+            top_list(app, ui, &items, rw.t, |r| format!("{} plays", r.plays));
+        }
+        Slide::OnRepeat => {
+            let (day, song, n) = s.repeat_day.clone().unwrap_or_default();
+            top(ui, 440.0);
+            line(ui, &format!("On {}, one song had you hooked", history::day_name(day)), 22.0, 0.85);
+            ui.add_space(14.0);
+            cover(app, ui, song.image.as_deref(), 180.0, false, rw.t);
+            ui.add_space(14.0);
+            big(ui, &format!("{} times", count(n as u64, rw.t)), 64.0);
+            line(ui, &format!("“{}” by {}", song.name, song.sub), 20.0, 0.85);
+        }
+        Slide::TopAlbums => {
+            top(ui, 420.0);
+            line(ui, "Your top albums", 26.0, 0.9);
+            ui.add_space(16.0);
+            let items = s.albums.clone();
+            top_list(app, ui, &items, rw.t, |r| format!("{} plays", r.plays));
+        }
+        Slide::Months => {
+            const NAMES: [&str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+            let best = s.months.iter().enumerate().max_by_key(|(_, m)| **m).map(|(i, _)| i).unwrap_or(0);
+            top(ui, 400.0);
+            line(ui, "Your year, month by month", 26.0, 0.9);
+            ui.add_space(20.0);
+            let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width().min(640.0), 230.0), Sense::hover());
+            let max = s.months.iter().copied().max().unwrap_or(1).max(1) as f32;
+            let bw = rect.width() / 12.0;
+            for (i, m) in s.months.iter().enumerate() {
+                let k = appear(rw.t, 0.25 + i as f32 * 0.05, 0.6);
+                let h = (*m as f32 / max * (rect.height() - 30.0) * k).max(3.0);
+                let x = rect.left() + i as f32 * bw;
+                let bar = Rect::from_min_max(Pos2::new(x + bw * 0.18, rect.bottom() - 24.0 - h), Pos2::new(x + bw * 0.82, rect.bottom() - 24.0));
+                ui.painter().rect_filled(bar, 6, with_alpha(Color32::WHITE, if i == best { 0.95 } else { 0.4 }));
+                ui.painter().text(Pos2::new(x + bw / 2.0, rect.bottom()), Align2::CENTER_BOTTOM, &NAMES[i][..1], theme::semibold(13.0), with_alpha(Color32::WHITE, 0.75));
+            }
+            ui.add_space(16.0);
+            line(ui, &format!("{} was your biggest month: {} minutes.", NAMES[best], fmt_num(s.months[best])), 19.0, 0.85);
+        }
+        Slide::Clock => {
+            let peak = s.hours.iter().enumerate().max_by_key(|(_, m)| **m).map(|(h, _)| h).unwrap_or(0);
+            top(ui, 440.0);
+            line(ui, "Your listening clock", 26.0, 0.9);
+            ui.add_space(14.0);
+            let (rect, _) = ui.allocate_exact_size(Vec2::splat(300.0), Sense::hover());
+            let c = rect.center();
+            let max = s.hours.iter().copied().max().unwrap_or(1).max(1) as f32;
+            let (inner, outer) = (52.0, 145.0);
+            ui.painter().circle_stroke(c, inner - 6.0, egui::Stroke::new(1.5, with_alpha(Color32::WHITE, 0.3)));
+            for h in 0..24 {
+                let k = appear(rw.t, 0.2 + h as f32 * 0.03, 0.5);
+                let len = (s.hours[h] as f32 / max * (outer - inner) * k).max(2.0);
+                let dir = Vec2::angled((h as f32 / 24.0) * std::f32::consts::TAU - std::f32::consts::FRAC_PI_2);
+                let stroke = egui::Stroke::new(9.0, with_alpha(Color32::WHITE, if h == peak { 0.95 } else { 0.45 }));
+                ui.painter().line_segment([c + dir * inner, c + dir * (inner + len)], stroke);
+            }
+            for (h, label) in [(0, "0"), (6, "6"), (12, "12"), (18, "18")] {
+                let dir = Vec2::angled((h as f32 / 24.0) * std::f32::consts::TAU - std::f32::consts::FRAC_PI_2);
+                ui.painter().text(c + dir * (inner - 22.0), Align2::CENTER_CENTER, label, theme::semibold(12.0), with_alpha(Color32::WHITE, 0.7));
+            }
+            ui.add_space(10.0);
+            line(ui, &format!("{peak}:00 is your hour."), 20.0, 0.9);
         }
         Slide::TopAlbum => {
             let a = &s.albums[0];
             top(ui, 420.0);
             line(ui, "The album you couldn't stop playing", 22.0, 0.85);
             ui.add_space(14.0);
-            cover(app, ui, a.image.as_deref(), 200.0, false);
+            cover(app, ui, a.image.as_deref(), 200.0, false, rw.t);
             ui.add_space(14.0);
             big(ui, &a.name, 42.0);
             line(ui, &a.sub, 20.0, 0.85);
@@ -565,7 +672,7 @@ fn slide_body(app: &mut App, ui: &mut Ui, rw: &RewindView, slide: &Slide, body: 
         Slide::Discoveries => {
             top(ui, 300.0);
             line(ui, "You explored", 22.0, 0.85);
-            big(ui, &fmt_num(s.distinct_artists as u64), 100.0);
+            big(ui, &count(s.distinct_artists as u64, rw.t), 100.0);
             line(ui, "artists", 26.0, 0.95);
             ui.add_space(12.0);
             line(ui, &format!("{} songs, and {} artists you'd never played before.", fmt_num(s.distinct_songs as u64), fmt_num(s.new_artists as u64)), 18.0, 0.8);
@@ -597,7 +704,7 @@ fn slide_body(app: &mut App, ui: &mut Ui, rw: &RewindView, slide: &Slide, body: 
             top(ui, 380.0);
             line(ui, "Your top podcast", 22.0, 0.85);
             ui.add_space(14.0);
-            cover(app, ui, p.image.as_deref(), 180.0, false);
+            cover(app, ui, p.image.as_deref(), 180.0, false, rw.t);
             ui.add_space(14.0);
             big(ui, &p.name, 40.0);
             line(ui, &format!("{} minutes of listening", fmt_num(p.ms / 60_000)), 18.0, 0.8);

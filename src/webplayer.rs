@@ -141,6 +141,18 @@ mod engine {
                 .with_background_color((0, 0, 0, 0))
                 .with_focused(false)
                 .with_autoplay(true)
+                // A lean engine: one page process, no separate GPU process, capped script memory,
+                // and Edge's extras off. (These replace wry's defaults, which are repeated here.)
+                // Component updates stay on: Edge delivers Widevine through them.
+                .with_additional_browser_args(concat!(
+                    "--autoplay-policy=no-user-gesture-required ",
+                    "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,Translate,OptimizationHints,MediaRouter,",
+                    "AutofillServerCommunication,SpareRendererForSitePerProcess,IsolateOrigins,site-per-process,BackForwardCache ",
+                    "--disable-site-isolation-trials --renderer-process-limit=1 ",
+                    "--disable-gpu --disable-gpu-compositing --in-process-gpu ",
+                    "--disable-extensions --disable-sync --disable-default-apps --no-first-run ",
+                    "--js-flags=--max-old-space-size=96 --disk-cache-size=33554432"
+                ))
                 .with_devtools(false)
                 .with_default_context_menus(false)
                 .with_browser_accelerator_keys(false)

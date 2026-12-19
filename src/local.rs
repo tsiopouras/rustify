@@ -10,7 +10,6 @@ use crate::net::Shield;
 use eframe::egui;
 use poll_promise::Promise;
 use rodio::Source;
-use std::io::Cursor;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -22,7 +21,7 @@ pub enum Repeat {
 }
 
 /// The song's bytes and its volume-levelling gain.
-type Loaded = Result<(Vec<u8>, f32), String>;
+type Loaded = Result<(free::Media, f32), String>;
 
 /// What plays after the current song: the first "Add to queue" song, or a list position.
 #[derive(Clone, Copy)]
@@ -99,15 +98,15 @@ impl LocalPlayer {
     fn fetch(shield: &Arc<Shield>, ctx: &egui::Context, t: FreeTrack, level: bool) -> Promise<Loaded> {
         let shield = shield.clone();
         spawn(ctx, move || {
-            let bytes = free::fetch_audio(&shield, &t)?;
-            let gain = if level { crate::dsp::level_gain(&bytes) } else { 1.0 };
-            Ok((bytes, gain))
+            let media = free::fetch_audio(&shield, &t)?;
+            let gain = if level { crate::dsp::level_gain(&media) } else { 1.0 };
+            Ok((media, gain))
         })
     }
 
     /// Decode a song and wrap it in the effects chain; describes the format for the audio card.
-    fn prepare(&mut self, bytes: Vec<u8>, gain: f32, fade_in: Duration) -> Result<crate::dsp::Fx<rodio::Decoder<Cursor<Vec<u8>>>>, String> {
-        let dec = rodio::Decoder::new(Cursor::new(bytes)).map_err(|e| format!("Couldn't decode this song ({e})."))?;
+    fn prepare(&mut self, media: free::Media, gain: f32, fade_in: Duration) -> Result<crate::dsp::Fx<rodio::Decoder<free::MediaReader>>, String> {
+        let dec = rodio::Decoder::new(media.open()?).map_err(|e| format!("Couldn't decode this song ({e})."))?;
         let ch = dec.channels().get();
         self.rate = dec.sample_rate().get();
         self.total = dec.total_duration();

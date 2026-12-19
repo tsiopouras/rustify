@@ -303,6 +303,11 @@ pub fn audio_quality_card(app: &mut App, ui: &mut Ui) {
             return;
         }
         let device = app.player.device().cloned();
+        let in_app = device.as_ref().and_then(|d| d.id.clone()).is_some_and(|id| Some(id) == crate::player::in_app_device());
+        if in_app {
+            ui.add(egui::Label::new(RichText::new("Playing inside Rustify through Spotify's web player: up to 256 kbps AAC on Premium, chosen by Spotify. Spotify doesn't offer Lossless to web players.").color(pal.text_dim).size(12.5)).wrap());
+            return;
+        }
         match device {
             Some(d) => {
                 ui.add(egui::Label::new(RichText::new(format!(
@@ -316,11 +321,7 @@ pub fn audio_quality_card(app: &mut App, ui: &mut Ui) {
             }
         }
         ui.add_space(4.0);
-        ui.add(egui::Label::new(RichText::new("Spotify's API doesn't tell apps the bitrate of the current stream, so Rustify doesn't show a quality badge it can't verify. To check or change it, open Settings → Media quality in the Spotify app on that device.").color(pal.text_faint).size(12.0)).wrap());
-        ui.add_space(6.0);
-        if link_label(ui, &pal, "Open the Spotify app", theme::semibold(12.5), pal.accent_mid()).clicked() {
-            app.act(Action::OpenExternal("spotify:".into()));
-        }
+        ui.add(egui::Label::new(RichText::new("Spotify's API doesn't tell apps the bitrate of the current stream, so Rustify doesn't show a quality badge it can't verify. To check or change it, use the Media quality setting in Spotify on that device.").color(pal.text_faint).size(12.0)).wrap());
     });
 }
 
@@ -345,7 +346,7 @@ fn mini_track(app: &mut App, ui: &mut Ui, t: &Track) {
 
 fn ensure_queue(app: &mut App, ctx: &egui::Context) {
     let Some(sp) = app.sp.clone() else { return };
-    let stale = app.player.queue_for != app.player.current_uri();
+    let stale = app.player.queue_for != app.player.reported_uri();
     if app.player.queue.is_none() || (stale && app.player.queue.as_ref().is_some_and(|p| p.ready().is_some())) {
         app.player.refresh_queue(&sp, ctx);
     }
@@ -552,21 +553,40 @@ pub fn lyrics_view(app: &mut App, ui: &mut Ui, big: bool) {
                         }
                         let active = cur == Some(i);
                         let dist = cur.map(|c| (i as i64 - c as i64).unsigned_abs()).unwrap_or(9);
-                        let font = theme::black(fs);
-                        let lh = fs * 1.16;
+                        let next_ms = lines.get(i + 1).map(|l| l.ms).unwrap_or(line.ms + 5000);
+                        let (sung, held) = if active { sweep(&line.text, line.ms, next_ms, pos) } else { (0.0, 0.0) };
+                        // The sung line grows a little as it arrives, and breathes while a note is held.
+                        let grow = if active && app.s.animations {
+                            let pulse = 0.5 + 0.5 * (now_t as f32 * 4.0).sin();
+                            0.05 * fade + 0.035 * held * pulse
+                        } else {
+                            0.0
+                        };
+                        let size = (fs * (1.0 + grow)).round();
+                        let font = theme::black(size);
+                        let lh = size * 1.16;
                         let wrap_w = ui.available_width();
                         // Active line: estimated word-by-word sweep. Far lines: dimmer and softened.
                         // Distant lines recede a little more (no extra glow/blur layers: they read as outlines).
                         let main_alpha = if !active && dist >= 2 { a * 0.8 } else { a };
                         let job = if active {
-                            let next = lines.get(i + 1).map(|l| l.ms).unwrap_or(line.ms + 5000);
-                            sweep_job(&line.text, font.clone(), lh, base, a, sung_chars(&line.text, line.ms, next, pos), wrap_w)
+                            sweep_job(&line.text, font.clone(), lh, base, a, sung, wrap_w)
                         } else {
                             plain_job(&line.text, font.clone(), lh, with_alpha(base, main_alpha), wrap_w)
                         };
                         let fx = ui.painter().add(egui::Shape::Noop);
                         let r = ui.add(egui::Label::new(job.clone()).wrap().selectable(true).sense(Sense::click()));
                         let mut shapes = Vec::new();
+                        // Soft light behind the sung words, stronger while a note is held.
+                        if active && sung > 0.0 {
+                            let glow_a = (0.07 + 0.13 * held) * a;
+                            let g = ui.painter().layout_job(sweep_job_dim(&line.text, font.clone(), lh, base, glow_a, sung, wrap_w, 0.0));
+                            let radius = 2.5 + 2.5 * held;
+                            for k in 0..8 {
+                                let off = Vec2::angled(k as f32 * std::f32::consts::TAU / 8.0) * radius;
+                                shapes.push(egui::Shape::galley(r.rect.min + off, g.clone(), base));
+                            }
+                        }
                         if r.hovered() {
                             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                             shapes.push(egui::Shape::from(egui::epaint::RectShape::filled(r.rect.expand2(Vec2::new(12.0, 6.0)), 10, with_alpha(base, 0.07))));
@@ -652,11 +672,29 @@ fn glide(ctx: &egui::Context, id: Id, target: f32, dur: f64, reset: Option<f32>)
 /// How many characters of a line have been sung. LRCLIB times whole lines, so the pace within a
 /// line is estimated: spread evenly over the time words usually take, capped by the next line.
 pub fn sung_chars(text: &str, start: u64, next: u64, pos: u64) -> f32 {
+    sweep(text, start, next, pos).0
+}
+
+/// Estimated progress through a line: (characters sung, how strongly a held last word is being
+/// held, 0..1). Lyrics are timed per line, so words before the last get a natural singing pace
+/// (~0.38 s each, at most 70% of the line) and the last word stretches over the rest: a held
+/// note sweeps slowly instead of racing ahead and waiting.
+pub fn sweep(text: &str, start: u64, next: u64, pos: u64) -> (f32, f32) {
     let n = text.chars().count() as f32;
-    let words = text.split_whitespace().count().max(1) as u64;
-    let span = (next.saturating_sub(start)).min(words * 420 + 600).max(400);
-    let t = pos.saturating_sub(start) as f32 / span as f32;
-    n * t.clamp(0.0, 1.0)
+    let total = next.saturating_sub(start).clamp(400, 15_000) as f32;
+    let t = pos.saturating_sub(start) as f32;
+    let trimmed = text.trim_end();
+    let last_start = trimmed.rfind(char::is_whitespace).map(|i| trimmed[..=i].chars().count()).unwrap_or(0) as f32;
+    let words = text.split_whitespace().count().max(1) as f32;
+    let body = ((words - 1.0) * 380.0).min(total * 0.7);
+    let last = (total - body - 250.0).max(300.0);
+    if t < body {
+        return (last_start * t / body, 0.0);
+    }
+    let k = ((t - body) / last).clamp(0.0, 1.0);
+    // Only a genuinely long last word counts as held: it eases in, then out at the end.
+    let held = if last > 1200.0 { ((t - body) / 400.0).min(1.0) * (1.0 - ((k - 0.85) / 0.15).max(0.0)) } else { 0.0 };
+    (last_start + (n - last_start) * k, held.clamp(0.0, 1.0))
 }
 
 fn plain_job(text: &str, font: egui::FontId, line_height: f32, color: Color32, wrap: f32) -> egui::text::LayoutJob {
@@ -670,7 +708,7 @@ fn plain_job(text: &str, font: egui::FontId, line_height: f32, color: Color32, w
 
 /// Per-character colours: sung characters bright, a soft three-character edge, the rest dim.
 fn sweep_job(text: &str, font: egui::FontId, line_height: f32, base: Color32, alpha: f32, sung: f32, wrap: f32) -> egui::text::LayoutJob {
-    sweep_job_dim(text, font, line_height, base, alpha, sung, wrap, 0.42)
+    sweep_job_dim(text, font, line_height, base, alpha, sung, wrap, 0.62)
 }
 
 /// `dim` is the brightness of not-yet-sung characters (0 = invisible, used for the glow layer).
@@ -1075,5 +1113,26 @@ fn player_column(app: &mut App, ui: &mut Ui, col: Rect, track: Option<&Track>) {
             label: if save { "Added to Liked Songs".into() } else { "Removed from Liked Songs".into() },
             track: Some(Box::new(t.clone())),
         });
+    }
+}
+
+#[cfg(test)]
+mod sweep_tests {
+    use super::sweep;
+
+    #[test]
+    fn held_last_word_sweeps_slowly() {
+        let text = "I will hold on"; // 4 words, last word starts at char 12
+        // A 6 s line: three words at a natural pace (1.14 s), then "on" stretches over the rest.
+        let (at_1s, held) = sweep(text, 0, 6000, 1000);
+        assert!(at_1s < 12.0 && held == 0.0);
+        let (mid_hold, held) = sweep(text, 0, 6000, 3500);
+        assert!(mid_hold > 12.0 && mid_hold < 14.0, "{mid_hold}");
+        assert!(held > 0.9);
+        assert!(sweep(text, 0, 6000, 6000).0 >= 13.9);
+        // A short line has no held note.
+        assert_eq!(sweep(text, 0, 1600, 1500).1, 0.0);
+        // A single word gets the whole line.
+        assert!(sweep("Ooooh", 0, 4000, 2000).0 > 1.0);
     }
 }

@@ -353,6 +353,7 @@ pub fn settings(app: &mut App, ui: &mut Ui) {
         if !app.free_mode() {
             use crate::webplayer::WebState;
             let status = match &app.web_state {
+                WebState::Off if app.s.in_app_playback => "Asleep: starts in a few seconds when you press play, and uses no memory until then.".to_string(),
                 WebState::Off => "Off: playing through the Spotify app or another device.".to_string(),
                 WebState::Starting => "Starting Spotify's player…".to_string(),
                 WebState::Ready => "On: Rustify is the Spotify Connect device “Rustify”, so the Spotify app can stay closed.".to_string(),
@@ -380,6 +381,7 @@ pub fn settings(app: &mut App, ui: &mut Ui) {
                     }
                     if pill(ui, &pal, "Try again", false).clicked() {
                         app.web_state = WebState::Off;
+                        crate::player::request_in_app_start();
                     }
                 });
             }
@@ -569,21 +571,43 @@ pub fn settings(app: &mut App, ui: &mut Ui) {
         }
     });
 
-    // Audio quality
-    section(ui, &pal, icon::WAVEFORM, "Audio quality", |ui| {
-        ui.add(egui::Label::new(RichText::new(
-            "Rustify is a Spotify Connect controller: the Spotify app on your chosen device streams and decodes the audio, so you get exactly the quality that device is set to — including Spotify Lossless (FLAC up to 24-bit/44.1 kHz) on Premium plans in markets where Spotify offers it. Rustify never re-encodes or degrades audio.",
-        ).color(pal.text_dim)).wrap());
-        ui.add_space(8.0);
-        ui.add(egui::Label::new(RichText::new(
-            "Spotify's Web API does not report the stream format of the current track, so Rustify shows no Hi-Fi or Lossless badge rather than a guess.",
-        ).color(pal.text_faint).size(12.5)).wrap());
-        ui.add_space(10.0);
-        ui.horizontal(|ui| {
-            if pill(ui, &pal, "Open Spotify to check Media quality", true).clicked() {
-                app.act(Action::OpenExternal("spotify:".into()));
+    // Sound quality
+    section(ui, &pal, icon::WAVEFORM, "Sound quality", |ui| {
+        let mut saver = app.s.data_saver;
+        row(ui, &pal, "Streaming quality", "Best available plays every source at the highest quality it offers. Data saver uses lower-bitrate streams where a source has a choice.", |ui| {
+            if chip(ui, &pal, "Data saver", saver).clicked() {
+                saver = true;
+            }
+            if chip(ui, &pal, "Best available", !saver).clicked() {
+                saver = false;
             }
         });
+        if saver != app.s.data_saver {
+            app.s.data_saver = saver;
+            app.dirty = true;
+            app.apply_sound();
+        }
+        ui.add_space(6.0);
+        // What each source can actually deliver: no fake Hi-Fi badges.
+        let youtube = if saver { "about 48 kbps AAC (data saver)" } else { "about 128 kbps AAC, the best audio YouTube serves" };
+        for (glyph, source, quality) in [
+            (icon::FOLDER_OPEN, "Your files", "Original quality, untouched. Lossless for FLAC, ALAC, WAV and AIFF.".to_string()),
+            (icon::MUSIC_NOTES, "Audius (Free mode)", "Up to 320 kbps MP3, as the artist uploaded it.".to_string()),
+            (icon::YOUTUBE_LOGO, "YouTube bridge", format!("{youtube}.")),
+            (icon::SPOTIFY_LOGO, "Spotify inside Rustify", "Chosen by Spotify's web player: up to 256 kbps AAC on Premium. Spotify doesn't offer Lossless to web players, so it can't be selected here.".to_string()),
+            (icon::DEVICES, "Spotify on another device", "That device's own Media quality setting, including Lossless where your plan offers it.".to_string()),
+        ] {
+            ui.horizontal_top(|ui| {
+                ui.label(RichText::new(glyph).size(16.0).color(pal.accent_mid()));
+                ui.vertical(|ui| {
+                    ui.label(RichText::new(source).font(theme::semibold(13.5)).color(pal.text));
+                    ui.add(egui::Label::new(RichText::new(quality).size(12.5).color(pal.text_dim)).wrap());
+                });
+            });
+            ui.add_space(4.0);
+        }
+        ui.add_space(4.0);
+        ui.add(egui::Label::new(RichText::new("While a song plays, Now Playing → Audio quality shows exactly what Rustify decoded (format, sample rate, lossless or not).").color(pal.text_faint).size(12.0)).wrap());
     });
 
     // Lyrics

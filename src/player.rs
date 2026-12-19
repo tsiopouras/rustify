@@ -127,10 +127,24 @@ impl Player {
 
     /// Show `next` right away while Spotify switches to it, and poll until it confirms.
     pub fn expect_track(&mut self, next: Option<Track>) {
-        self.burst = Some((Instant::now() + Duration::from_secs(4), self.current_uri().to_string()));
-        if let Some(t) = next {
-            self.optimistic = Some((t, Instant::now()));
+        // Remember what Spotify last reported (not a guess), to notice when it really moves.
+        if self.burst.is_none() {
+            self.burst = Some((Instant::now() + Duration::from_secs(4), self.reported_uri().to_string()));
+        } else if let Some(b) = self.burst.as_mut() {
+            b.0 = Instant::now() + Duration::from_secs(4);
         }
+        // No guess is better than a wrong one: an unknown next song shows what Spotify reports.
+        self.optimistic = next.map(|t| (t, Instant::now()));
+    }
+
+    /// The track Spotify last reported (ignoring any guess shown during a skip).
+    pub fn reported_uri(&self) -> &str {
+        self.state.as_ref().and_then(|s| s.item.as_ref()).map(|t| t.uri.as_str()).unwrap_or("")
+    }
+
+    /// The guessed track shown during a skip, if any.
+    pub fn guessed_uri(&self) -> Option<&str> {
+        self.optimistic.as_ref().map(|(t, _)| t.uri.as_str())
     }
 
     /// What the play button should show: the requested state while it's being applied.
@@ -244,7 +258,10 @@ impl Player {
                             }
                         }
                         let reported = self.state.as_ref().and_then(|s| s.item.as_ref()).map(|t| t.uri.clone()).unwrap_or_default();
-                        if self.optimistic.as_ref().is_some_and(|(t, at)| t.uri == reported || at.elapsed() > Duration::from_secs(5)) {
+                        // Spotify has moved (and no other skip is on its way): believe it over any guess.
+                        let moved = self.burst.as_ref().is_none_or(|(_, old)| *old != reported);
+                        let skipping = self.pending(CmdKind::Next) || self.pending(CmdKind::Prev);
+                        if self.optimistic.as_ref().is_some_and(|(t, at)| t.uri == reported || (moved && !skipping) || at.elapsed() > Duration::from_secs(5)) {
                             self.optimistic = None;
                         }
                         if self.burst.as_ref().is_some_and(|(until, old)| *old != reported || Instant::now() > *until) {
@@ -498,7 +515,7 @@ impl Player {
 
     pub fn refresh_queue(&mut self, sp: &Arc<Spotify>, ctx: &egui::Context) {
         let sp2 = sp.clone();
-        self.queue_for = self.current_uri().to_string();
+        self.queue_for = self.reported_uri().to_string();
         self.queue = Some(spawn(ctx, move || sp2.queue()));
     }
 }
@@ -529,6 +546,26 @@ pub fn in_app_only() -> bool {
 
 pub fn set_in_app_status(msg: &str) {
     *IN_APP_STATUS.lock() = msg.to_string();
+}
+
+/// The engine runs only while needed: playback asks for it here, and the app starts it.
+static IN_APP_WANTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static WAKE: std::sync::OnceLock<egui::Context> = std::sync::OnceLock::new();
+
+pub fn set_wake(ctx: &egui::Context) {
+    let _ = WAKE.set(ctx.clone());
+}
+
+/// Ask the app to start the in-app player (from any thread).
+pub fn request_in_app_start() {
+    IN_APP_WANTED.store(true, std::sync::atomic::Ordering::Relaxed);
+    if let Some(c) = WAKE.get() {
+        c.request_repaint();
+    }
+}
+
+pub fn take_in_app_request() -> bool {
+    IN_APP_WANTED.swap(false, std::sync::atomic::Ordering::Relaxed)
 }
 
 /// The in-app player is still connecting: wait for it instead of starting the Spotify app.
@@ -610,8 +647,14 @@ pub fn launch_spotify() -> bool {
 
 /// Where to play: this PC (starting Spotify here if it isn't running), else any available device.
 pub fn ensure_device(sp: &Spotify, preferred: Option<&str>, wait_secs: u32) -> ApiResult<String> {
-    // Rustify's own player needs no Spotify app at all (give it a moment if it's still connecting).
-    for _ in 0..40 {
+    // Rustify's own player needs no Spotify app at all. It sleeps when unused: wake it, then
+    // give it a moment to connect.
+    if in_app_only() && in_app_device().is_none() && !IN_APP_STARTING.load(std::sync::atomic::Ordering::Relaxed) {
+        // Request first, then mark as starting: the app only clears "starting" when no request is waiting.
+        request_in_app_start();
+        IN_APP_STARTING.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+    for _ in 0..80 {
         if let Some(id) = in_app_device() {
             return Ok(id);
         }

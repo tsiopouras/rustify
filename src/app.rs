@@ -313,6 +313,7 @@ pub struct App {
     pub wants_ambient: bool,
     /// Check artwork memory at the next frame (set on page changes).
     trim_images: bool,
+    trimmed_at: Instant,
     /// In-app Spotify playback (Web Playback SDK in a hidden WebView2).
     pub web_state: crate::webplayer::WebState,
     /// The in-app player's progress lines (newest last), shown in Settings.
@@ -346,6 +347,7 @@ pub struct App {
     /// The yt-dlp the YouTube bridge uses, when it's on and found.
     pub ytdlp_found: Option<std::path::PathBuf>,
     web_started: Instant,
+    web_idle: Option<Instant>,
     web_token: Option<Promise<ApiResult<String>>>,
     #[cfg(windows)]
     webplayer: Option<crate::webplayer::WebPlayer>,
@@ -451,6 +453,7 @@ impl App {
             wants_fast: false,
             wants_ambient: false,
             trim_images: false,
+            trimmed_at: Instant::now(),
             web_state: crate::webplayer::WebState::Off,
             web_log: Vec::new(),
             ytdlp_found: None,
@@ -473,6 +476,7 @@ impl App {
             system_media: None,
             taskbar: None,
             web_started: Instant::now(),
+            web_idle: None,
             web_token: None,
             #[cfg(windows)]
             webplayer: None,
@@ -522,6 +526,7 @@ impl App {
         app.setup_hotkeys(&cc.egui_ctx);
         app.apply_youtube_bridge();
         app.system_media = crate::system_media::SystemMedia::new(cc, &cc.egui_ctx);
+        crate::player::set_wake(&cc.egui_ctx);
         app.taskbar = crate::taskbar::Taskbar::new(cc, &cc.egui_ctx);
         app.rescan_local(&cc.egui_ctx);
         app.apply_sound();
@@ -646,6 +651,7 @@ impl App {
         self.local.fx.set(crate::dsp::FxSettings { eq_on: self.s.eq_on, eq: self.s.eq, karaoke: self.s.karaoke });
         self.local.level = self.s.level_volume;
         self.local.crossfade = self.s.crossfade_secs;
+        crate::free::set_data_saver(self.s.data_saver);
     }
 
     /// Scan the music folders again (in the background).
@@ -892,7 +898,7 @@ impl App {
         genres.sort_by(|a, b| b.1.cmp(&a.1));
         let spotify = (!self.free_mode()).then(|| (artists.iter().map(|a| a.name.clone()).collect(), tracks.iter().map(|t| format!("{} · {}", t.name, t.artist_line())).collect()));
         let slides = crate::ui::stats::build_slides(&summary, genres.into_iter().map(|(g, _)| g).collect(), spotify);
-        self.rewind = Some(crate::ui::stats::RewindView { year, summary, slides, index: 0, shown_at: -1.0, paused: false, saving: None });
+        self.rewind = Some(crate::ui::stats::RewindView { year, summary, slides, index: 0, shown_at: -1.0, paused: false, saving: None, prev: 0, t: 0.0 });
         if self.s.rewind_seen < year {
             self.s.rewind_seen = year;
             self.dirty = true;
@@ -979,7 +985,17 @@ impl App {
             }
             return;
         }
-        if self.web_state == WebState::Off {
+        // The engine starts only when playback asks for it (or "Try again"), and retries after
+        // a failure that a reconnect wouldn't fix.
+        let requested = crate::player::take_in_app_request();
+        let retry = matches!(self.web_state, WebState::Failed(_, false)) && requested;
+        if retry {
+            self.web_state = WebState::Off;
+        }
+        if self.web_state == WebState::Off && !requested {
+            crate::player::set_in_app_starting(false);
+        }
+        if self.web_state == WebState::Off && requested {
             self.web_state = WebState::Starting;
             self.web_log.clear();
             crate::player::set_in_app_status("");
@@ -1046,6 +1062,19 @@ impl App {
             let _ = r;
         }
         // Spotify's player should register within seconds; don't hold playback back forever.
+        // Asleep after 5 minutes without music: the engine's memory is given back.
+        let in_use = self.player.is_playing() && self.player.device().and_then(|d| d.id.clone()) == crate::player::in_app_device();
+        if self.web_state == WebState::Ready && !in_use {
+            let idle = *self.web_idle.get_or_insert_with(Instant::now);
+            if idle.elapsed() > Duration::from_secs(300) {
+                self.web_idle = None;
+                self.stop_webplayer();
+                self.web_log = vec!["asleep to save memory; starts again when you press play".into()];
+                return;
+            }
+        } else {
+            self.web_idle = None;
+        }
         // It should register within seconds. If not, say what the engine last reported.
         if self.web_state == WebState::Starting && self.web_started.elapsed() > Duration::from_secs(30) {
             let last = self.web_log.last().cloned().unwrap_or_else(|| "the engine never reported in".into());
@@ -1175,9 +1204,15 @@ impl App {
             Action::Next => {
                 if !self.player.disallows().skipping_next {
                     // Show the next song straight away when the queue already says what it is.
-                    let next = (self.player.queue_for == self.player.current_uri())
-                        .then(|| self.player.queue.as_ref().and_then(|q| q.ready()).and_then(|q| q.as_ref().ok()).and_then(|q| q.queue.first().cloned()))
-                        .flatten();
+                    // On a rapid second skip, the guess is the song after the one already guessed.
+                    let queue = (self.player.queue_for == self.player.reported_uri())
+                        .then(|| self.player.queue.as_ref().and_then(|q| q.ready()).and_then(|q| q.as_ref().ok()).map(|q| q.queue.clone()))
+                        .flatten()
+                        .unwrap_or_default();
+                    let next = match self.player.guessed_uri() {
+                        Some(g) => queue.iter().position(|t| t.uri == g).and_then(|i| queue.get(i + 1)).cloned(),
+                        None => queue.first().cloned(),
+                    };
                     self.player.expect_track(next);
                     self.player.command(&sp, ctx, CmdKind::Next, "Couldn't skip", |sp| sp.next());
                 }
@@ -2269,7 +2304,7 @@ pub fn relative_date(iso: &str) -> String {
 
 /// Artwork kept in memory (encoded and decoded) past this is dropped on the next page change;
 /// covers still on screen reload from the disk cache within a frame or two.
-const IMAGE_BUDGET: usize = 24 * 1024 * 1024;
+const IMAGE_BUDGET: usize = 16 * 1024 * 1024;
 
 fn trim_image_memory(ctx: &egui::Context) {
     let l = ctx.loaders();
@@ -2335,7 +2370,9 @@ impl eframe::App for App {
                 ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(1320.0, 840.0)));
             }
         }
-        if std::mem::take(&mut self.trim_images) {
+        // Also check once a minute, not only on page changes.
+        if std::mem::take(&mut self.trim_images) || self.trimmed_at.elapsed() > Duration::from_secs(60) {
+            self.trimmed_at = Instant::now();
             trim_image_memory(&ctx);
         }
         self.handle_input(&ctx);
@@ -2350,6 +2387,9 @@ impl eframe::App for App {
         }
         if self.sp.is_none() && !self.free_mode() {
             ui::onboarding::show(self, ui);
+        } else if self.rewind.is_some() {
+            // Rewind covers the window: don't spend each frame drawing the app hidden beneath it.
+            ui::stats::rewind_overlay(self, &ctx);
         } else if self.mini {
             ui::shell::mini_player(self, ui);
         } else {
