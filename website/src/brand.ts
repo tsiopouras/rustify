@@ -8,5 +8,8 @@ export const GITHUB_URL = 'https://github.com/tsiopouras/rustify'
 export const MEMORY_TIMES = 10
 export const CPU_LESS = 64
 
+export const DISPLAY = "'Bricolage Grotesque Variable', system-ui, sans-serif"
+export const BODY = "'Geist Variable', system-ui, sans-serif"
+
 export const BLUE_LIGHT = '#4fc3f7'
 export const BLUE_DEEP = '#1e6be5'

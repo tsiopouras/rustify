@@ -1,11 +1,11 @@
 import { useRef } from 'react'
 import { motion, useScroll, useTransform } from 'framer-motion'
 import Logo from './Logo'
-import { DOWNLOAD_URL, EXE_SIZE, GITHUB_URL, VERSION } from '../brand'
+import { BLUE_DEEP, BLUE_LIGHT, BODY, DISPLAY, DOWNLOAD_URL, EXE_SIZE, GITHUB_URL, VERSION } from '../brand'
 
 const label: React.CSSProperties = {
   fontSize: '10.5px', fontWeight: 500, letterSpacing: '0.16em', textTransform: 'uppercase',
-  color: 'rgba(255,255,255,0.6)', fontFamily: "'Inter', sans-serif", textDecoration: 'none',
+  color: 'rgba(255,255,255,0.6)', fontFamily: BODY, textDecoration: 'none',
 }
 
 const GITHUB_PATH = 'M12 .3a12 12 0 00-3.8 23.4c.6.1.8-.3.8-.6v-2c-3.3.7-4-1.6-4-1.6-.6-1.4-1.4-1.8-1.4-1.8-1-.7.1-.7.1-.7 1.2 0 1.9 1.2 1.9 1.2 1 1.8 2.8 1.3 3.5 1 0-.8.4-1.3.7-1.6-2.7-.3-5.5-1.3-5.5-6 0-1.2.5-2.3 1.3-3.1-.2-.4-.6-1.6 0-3.2 0 0 1-.3 3.4 1.2a11.5 11.5 0 016 0C17.3 4.7 18.3 5 18.3 5c.7 1.6.2 2.8.1 3.2.8.8 1.3 1.9 1.3 3.2 0 4.6-2.8 5.6-5.5 5.9.4.4.8 1.1.8 2.2v3.3c0 .3.2.7.8.6A12 12 0 0012 .3'
@@ -80,24 +80,24 @@ export default function Hero() {
         >
           <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
             <Logo size={22} id="hero-logo" />
-            <span style={{ fontSize: '15px', fontWeight: 500, letterSpacing: '0.28em', textTransform: 'uppercase', color: '#fff', fontFamily: "'Inter', sans-serif", paddingLeft: '0.28em' }}>Rustify</span>
+            <span style={{ fontSize: '15px', fontWeight: 500, letterSpacing: '0.28em', textTransform: 'uppercase', color: '#fff', fontFamily: BODY, paddingLeft: '0.28em' }}>Rustify</span>
           </div>
-          <span style={{ fontSize: '10px', fontWeight: 500, letterSpacing: '0.34em', textTransform: 'uppercase', color: 'rgba(255,255,255,0.65)', fontFamily: "'Inter', sans-serif", paddingLeft: '0.34em' }}>Presents</span>
+          <span style={{ fontSize: '10px', fontWeight: 500, letterSpacing: '0.34em', textTransform: 'uppercase', color: 'rgba(255,255,255,0.65)', fontFamily: BODY, paddingLeft: '0.34em' }}>Presents</span>
         </motion.div>
 
         {/* Headline */}
         <motion.h1
           initial={{ opacity: 0, y: 24 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.85, delay: 0.24, ease: 'easeOut' }}
-          style={{ margin: 0, fontFamily: "'Playfair Display', Georgia, serif", textTransform: 'uppercase', color: '#fff', textShadow: '0 2px 40px rgba(0,0,0,0.4)' }}
+          style={{ margin: 0, fontFamily: DISPLAY, color: '#fff', letterSpacing: '-0.045em' }}
         >
-          <span style={{ display: 'block', fontWeight: 400, fontSize: 'clamp(3.3rem, 8.6vw, 6.4rem)', lineHeight: 1, letterSpacing: '0.02em' }}>Music,</span>
-          <span style={{ display: 'block', fontWeight: 700, fontSize: 'clamp(3rem, 8.2vw, 6.2rem)', lineHeight: 0.98, letterSpacing: '0.01em' }}>Refined</span>
+          <span style={{ display: 'block', fontWeight: 300, fontSize: 'clamp(3.6rem, 10vw, 7.6rem)', lineHeight: 0.95, textShadow: '0 2px 40px rgba(0,0,0,0.4)' }}>Music,</span>
+          <span style={{ display: 'block', fontWeight: 800, fontSize: 'clamp(3.6rem, 10vw, 7.6rem)', lineHeight: 0.95, paddingBottom: '0.08em', background: `linear-gradient(100deg, #fff 20%, ${BLUE_LIGHT} 62%, ${BLUE_DEEP} 100%)`, WebkitBackgroundClip: 'text', backgroundClip: 'text', color: 'transparent' }}>refined.</span>
         </motion.h1>
 
         {/* Subtext */}
         <motion.p
           initial={{ opacity: 0, y: 18 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.8, delay: 0.42, ease: 'easeOut' }}
-          style={{ margin: '24px 0 0', maxWidth: '520px', fontFamily: "'Playfair Display', Georgia, serif", fontStyle: 'italic', fontWeight: 400, fontSize: '18px', lineHeight: 1.5, color: 'rgba(255,255,255,0.85)', textShadow: '0 1px 20px rgba(0,0,0,0.45)' }}
+          style={{ margin: '24px 0 0', maxWidth: '520px', fontFamily: BODY, fontWeight: 400, fontSize: '17px', lineHeight: 1.6, color: 'rgba(255,255,255,0.78)', textShadow: '0 1px 20px rgba(0,0,0,0.45)' }}
         >
           Your Spotify library in a native Rust player. Ten times lighter on memory, with lyrics that move like the music.
         </motion.p>
@@ -109,7 +109,7 @@ export default function Hero() {
           initial={{ opacity: 0, y: 18 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.8, delay: 0.58, ease: 'easeOut' }}
           whileHover={{ backgroundColor: 'rgba(255,255,255,0.12)' }}
           whileTap={{ scale: 0.97 }}
-          style={{ marginTop: '38px', padding: '20px 58px', borderRadius: '50%', border: '1px solid rgba(255,255,255,0.6)', color: '#fff', textDecoration: 'none', fontSize: '12px', fontWeight: 500, letterSpacing: '0.22em', textTransform: 'uppercase', fontFamily: "'Inter', sans-serif", backgroundColor: 'rgba(255,255,255,0)' }}
+          style={{ marginTop: '38px', padding: '20px 58px', borderRadius: '50%', border: '1px solid rgba(255,255,255,0.6)', color: '#fff', textDecoration: 'none', fontSize: '12px', fontWeight: 500, letterSpacing: '0.22em', textTransform: 'uppercase', fontFamily: BODY, backgroundColor: 'rgba(255,255,255,0)' }}
         >
           Download for Windows
         </motion.a>

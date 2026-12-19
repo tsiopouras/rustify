@@ -1,11 +1,12 @@
 import { useEffect, useRef, useState } from 'react'
 import { animate, motion, useInView, useScroll, useTransform } from 'framer-motion'
 import Logo from './Logo'
+import FeatureTour from './FeatureTour'
 import { Aurora } from './Hero'
-import { BLUE_DEEP, BLUE_LIGHT, CPU_LESS, DOWNLOAD_URL, EXE_SIZE, GITHUB_URL, MEMORY_TIMES, VERSION } from '../brand'
+import { BLUE_DEEP, BLUE_LIGHT, BODY, CPU_LESS, DISPLAY, DOWNLOAD_URL, EXE_SIZE, GITHUB_URL, MEMORY_TIMES, VERSION } from '../brand'
 
-const serif = "'Playfair Display', Georgia, serif"
-const sans = "'Inter', sans-serif"
+const serif = DISPLAY
+const sans = BODY
 const ease = [0.22, 1, 0.36, 1] as const
 
 const eyebrow: React.CSSProperties = {
@@ -31,11 +32,11 @@ function Head({ kicker, light, bold, sub }: { kicker: string; light: string; bol
   return (
     <Reveal style={{ textAlign: 'center', maxWidth: '760px', margin: '0 auto' }}>
       <div style={eyebrow}>{kicker}</div>
-      <h2 style={{ fontFamily: serif, textTransform: 'uppercase', margin: '18px 0 0', lineHeight: 1.02 }}>
-        <span style={{ display: 'block', fontWeight: 400, fontSize: 'clamp(2.2rem, 5.4vw, 4rem)', letterSpacing: '0.02em' }}>{light}</span>
-        <span style={{ display: 'block', fontWeight: 700, fontSize: 'clamp(2.1rem, 5.2vw, 3.9rem)', letterSpacing: '0.01em' }}>{bold}</span>
+      <h2 style={{ fontFamily: serif, margin: '18px 0 0', lineHeight: 0.98, letterSpacing: '-0.04em' }}>
+        <span style={{ display: 'block', fontWeight: 300, fontSize: 'clamp(2.4rem, 6vw, 4.6rem)' }}>{light}</span>
+        <span style={{ display: 'block', fontWeight: 800, fontSize: 'clamp(2.4rem, 6vw, 4.6rem)' }}>{bold}</span>
       </h2>
-      {sub && <p style={{ fontFamily: serif, fontStyle: 'italic', fontSize: '18px', lineHeight: 1.55, color: 'rgba(255,255,255,0.72)', margin: '22px auto 0', maxWidth: '560px' }}>{sub}</p>}
+      {sub && <p style={{ fontFamily: sans, fontSize: '17px', lineHeight: 1.55, color: 'rgba(255,255,255,0.72)', margin: '22px auto 0', maxWidth: '560px' }}>{sub}</p>}
     </Reveal>
   )
 }
@@ -92,10 +93,10 @@ function Bar({ name, share, highlight, delay }: { name: string; share: number; h
 function Stat({ value, suffix, title, rustify, delay }: { value: number; suffix: string; title: string; rustify: number; delay: number }) {
   return (
     <Reveal delay={delay} style={{ padding: '40px 36px', borderRadius: '28px', background: 'linear-gradient(180deg, rgba(255,255,255,0.06), rgba(255,255,255,0.02))', border: '1px solid rgba(255,255,255,0.1)', backdropFilter: 'blur(18px)' }}>
-      <div style={{ fontFamily: serif, fontWeight: 700, fontSize: 'clamp(4.5rem, 11vw, 8rem)', lineHeight: 0.9, background: `linear-gradient(135deg, #fff 10%, ${BLUE_LIGHT} 55%, ${BLUE_DEEP})`, WebkitBackgroundClip: 'text', backgroundClip: 'text', color: 'transparent' }}>
+      <div style={{ fontFamily: serif, fontWeight: 800, letterSpacing: '-0.05em', fontSize: 'clamp(4.5rem, 11vw, 8rem)', lineHeight: 0.9, background: `linear-gradient(135deg, #fff 10%, ${BLUE_LIGHT} 55%, ${BLUE_DEEP})`, WebkitBackgroundClip: 'text', backgroundClip: 'text', color: 'transparent' }}>
         <Counter to={value} suffix={suffix} />
       </div>
-      <div style={{ fontFamily: serif, fontStyle: 'italic', fontSize: '22px', marginTop: '10px', color: 'rgba(255,255,255,0.9)' }}>{title}</div>
+      <div style={{ fontFamily: sans, fontSize: '19px', marginTop: '10px', color: 'rgba(255,255,255,0.9)' }}>{title}</div>
       <div style={{ display: 'grid', gap: '12px', marginTop: '30px' }}>
         <Bar name="Spotify app" share={100} delay={delay + 0.2} />
         <Bar name="Rustify" share={rustify} highlight delay={delay + 0.5} />
@@ -125,51 +126,11 @@ function Performance() {
 }
 
 /* ---------- Features ---------- */
-const icons: Record<string, React.ReactNode> = {
-  shield: <path d="M12 3l7 3v5c0 4.5-3 8.3-7 10-4-1.7-7-5.5-7-10V6z M9 12l2 2 4-4" />,
-  lyrics: <path d="M5 7h14M5 12h10M5 17h6M17 14v6M15 18l2 2 2-2" />,
-  free: <path d="M9 18V6l10-2v12M9 18a3 3 0 11-6 0 3 3 0 016 0zM19 16a3 3 0 11-6 0 3 3 0 016 0z" />,
-  import: <path d="M12 3v11M8 10l4 4 4-4M4 16v2.5A2.5 2.5 0 006.5 21h11a2.5 2.5 0 002.5-2.5V16" />,
-  smart: <path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9zM18.5 16l.8 2 2 .8-2 .8-.8 2-.8-2-2-.8 2-.8z" />,
-  rewind: <path d="M4 12a8 8 0 102.3-5.7M4 4v4h4M12 8v4l3 2" />,
-  sound: <path d="M6 4v16M12 4v16M18 4v16M4 9h4M10 15h4M16 7h4" />,
-  theme: <path d="M12 3a9 9 0 100 18c1 0 1.6-.8 1.6-1.6 0-.5-.2-.8-.4-1.1-.3-.3-.4-.7-.4-1.1 0-.9.7-1.6 1.6-1.6H16a5 5 0 005-5c0-4.2-4-7.6-9-7.6zM7.5 12a1 1 0 100-2 1 1 0 000 2zM10.5 8a1 1 0 100-2 1 1 0 000 2zM15 8a1 1 0 100-2 1 1 0 000 2z" />,
-  stats: <path d="M5 19v-8M10 19V5M15 19v-6M20 19V9" />,
-}
-
-const features = [
-  { icon: 'shield', title: 'Rustify Shield', text: 'A built-in ad and tracker firewall for every connection the app makes, with a live log and your own block rules.' },
-  { icon: 'lyrics', title: 'Lyrics that sing along', text: 'A word-by-word sweep that follows the singer, glows on held notes, and floats over a background painted from the cover.' },
-  { icon: 'free', title: 'No account? No problem', text: 'Free mode plays full songs from Audius, your own lossless FLAC, WAV and ALAC files, and YouTube through your own yt-dlp.' },
-  { icon: 'import', title: 'Bring every playlist', text: 'Import from Spotify, Apple Music, YouTube Music, SoundCloud, Deezer, Audius, Amazon Music, or any CSV.' },
-  { icon: 'smart', title: 'Smart playlists', text: '"On repeat", "Forgotten favourites", "Recently added", or your own rules. They fill themselves.' },
-  { icon: 'rewind', title: 'Rustify Rewind', text: 'Your year as a story, out the same day as Wrapped, and it counts everything you played in Rustify, not just Spotify.' },
-  { icon: 'sound', title: 'Studio sound', text: 'A 10-band equalizer with presets, volume levelling, crossfade, karaoke mode and a live visualizer.' },
-  { icon: 'theme', title: 'Make it yours', text: 'Six dark themes and eight accent colours, interface density, artwork corners and motion. Graphite + Ocean is the signature look.' },
-  { icon: 'stats', title: 'Stats any time', text: 'Top songs, artists and albums for any period, kept on your PC, and scrobbling to ListenBrainz and Last.fm.' },
-]
-
 function Features() {
   return (
-    <section id="features" style={{ position: 'relative', padding: '120px 24px', background: 'linear-gradient(to bottom, #04070f, #000)' }}>
-      <Head kicker="Features" light="More than" bold="a new skin" sub="Everything you expect from your Spotify library, plus everything the official app leaves out." />
-      <div className="grid sm:grid-cols-2 lg:grid-cols-3" style={{ gap: '18px', maxWidth: '1120px', margin: '64px auto 0' }}>
-        {features.map((f, i) => (
-          <motion.div
-            key={f.title}
-            initial={{ opacity: 0, y: 40 }} whileInView={{ opacity: 1, y: 0 }} viewport={{ once: true, amount: 0.3 }}
-            transition={{ duration: 0.8, delay: (i % 3) * 0.12, ease }}
-            whileHover={{ y: -6, borderColor: 'rgba(79,195,247,0.45)' }}
-            style={{ padding: '30px 28px', borderRadius: '24px', background: 'rgba(255,255,255,0.035)', border: '1px solid rgba(255,255,255,0.09)' }}
-          >
-            <div style={{ width: '44px', height: '44px', borderRadius: '14px', display: 'flex', alignItems: 'center', justifyContent: 'center', background: `linear-gradient(135deg, rgba(79,195,247,0.22), rgba(30,107,229,0.22))`, border: '1px solid rgba(79,195,247,0.3)' }}>
-              <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke={BLUE_LIGHT} strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">{icons[f.icon]}</svg>
-            </div>
-            <h3 style={{ fontFamily: serif, fontSize: '22px', fontWeight: 600, margin: '22px 0 10px' }}>{f.title}</h3>
-            <p style={{ fontFamily: sans, fontSize: '14px', lineHeight: 1.65, color: 'rgba(255,255,255,0.62)' }}>{f.text}</p>
-          </motion.div>
-        ))}
-      </div>
+    <section id="features" style={{ position: 'relative', padding: '120px 24px', background: 'linear-gradient(to bottom, #04070f, #000)', overflow: 'hidden' }}>
+      <Head kicker="Features" light="More than" bold="a new skin" sub="Everything you expect from your Spotify library, plus everything the official app leaves out. Watch it in action." />
+      <FeatureTour />
     </section>
   )
 }
@@ -233,8 +194,8 @@ function Spotlight({ kicker, title, text, img, alt, w, h, flip }: { kicker: stri
       </motion.div>
       <Reveal delay={0.15}>
         <div style={eyebrow}>{kicker}</div>
-        <h3 style={{ fontFamily: serif, fontSize: 'clamp(2rem, 4vw, 3rem)', fontWeight: 600, lineHeight: 1.08, margin: '16px 0 18px' }}>{title}</h3>
-        <p style={{ fontFamily: serif, fontStyle: 'italic', fontSize: '18px', lineHeight: 1.6, color: 'rgba(255,255,255,0.72)' }}>{text}</p>
+        <h3 style={{ fontFamily: serif, fontSize: 'clamp(2.1rem, 4.2vw, 3.2rem)', fontWeight: 700, letterSpacing: '-0.035em', lineHeight: 1.02, margin: '16px 0 18px' }}>{title}</h3>
+        <p style={{ fontFamily: sans, fontSize: '17px', lineHeight: 1.6, color: 'rgba(255,255,255,0.72)' }}>{text}</p>
       </Reveal>
     </div>
   )
@@ -262,13 +223,13 @@ function Download() {
       <div style={{ position: 'relative', zIndex: 1 }}>
         <Reveal style={{ display: 'flex', justifyContent: 'center' }}><Logo size={64} id="dl-logo" /></Reveal>
         <Reveal delay={0.1}>
-          <h2 style={{ fontFamily: serif, textTransform: 'uppercase', margin: '28px 0 0', lineHeight: 1 }}>
-            <span style={{ display: 'block', fontWeight: 400, fontSize: 'clamp(2.6rem, 6.6vw, 5rem)' }}>Take it</span>
-            <span style={{ display: 'block', fontWeight: 700, fontSize: 'clamp(2.5rem, 6.4vw, 4.9rem)' }}>Home</span>
+          <h2 style={{ fontFamily: serif, margin: '28px 0 0', lineHeight: 0.95, letterSpacing: '-0.045em' }}>
+            <span style={{ display: 'block', fontWeight: 300, fontSize: 'clamp(2.8rem, 7vw, 5.6rem)' }}>Take it</span>
+            <span style={{ display: 'block', fontWeight: 800, fontSize: 'clamp(2.8rem, 7vw, 5.6rem)' }}>home.</span>
           </h2>
         </Reveal>
         <Reveal delay={0.2}>
-          <p style={{ fontFamily: serif, fontStyle: 'italic', fontSize: '18px', color: 'rgba(255,255,255,0.8)', margin: '20px auto 0', maxWidth: '480px', lineHeight: 1.5 }}>
+          <p style={{ fontFamily: sans, fontSize: '17px', color: 'rgba(255,255,255,0.8)', margin: '20px auto 0', maxWidth: '480px', lineHeight: 1.5 }}>
             One file. Double-click it and sign in.
           </p>
         </Reveal>
@@ -318,7 +279,7 @@ function SiteFooter() {
             <Logo size={26} id="ft-logo" />
             <span style={{ fontFamily: sans, fontSize: '15px', fontWeight: 500, letterSpacing: '0.28em', textTransform: 'uppercase' }}>Rustify</span>
           </div>
-          <p style={{ fontFamily: serif, fontStyle: 'italic', fontSize: '17px', color: 'rgba(255,255,255,0.75)', marginTop: '16px' }}>Your music. Your experience.</p>
+          <p style={{ fontFamily: sans, fontSize: '16px', color: 'rgba(255,255,255,0.75)', marginTop: '16px' }}>Your music. Your experience.</p>
           <p style={{ ...small, marginTop: '14px' }}>Created by <span style={{ color: 'rgba(255,255,255,0.85)' }}>Trampis · Gvnx · Claude</span></p>
         </div>
         <div id="privacy" style={{ scrollMarginTop: '100px' }}>
@@ -326,7 +287,7 @@ function SiteFooter() {
           <p style={small}>
             Rustify has no servers and no analytics. Your Spotify sign-in is kept in Windows Credential Manager, and your history and stats
             stay in a file on your PC. The app talks only to the services you use: Spotify, LRCLIB for lyrics and, if you turn them on, Audius,
-            YouTube through your yt-dlp, ListenBrainz, Last.fm and Discord. This site sets no cookies; its fonts load from Google Fonts.
+            YouTube through your yt-dlp, ListenBrainz, Last.fm and Discord. This site sets no cookies and loads nothing from other sites.
           </p>
         </div>
         <div id="terms" style={{ scrollMarginTop: '100px' }}>
