@@ -15,3 +15,6 @@ npm run dev        # http://localhost:5173
    (Cloudflare Pages / Workers, Netlify, GitHub Pages).
 
 Version, file size, the download link and the performance numbers live in `src/brand.ts`.
+
+The live site is the Cloudflare Pages project `rustify` → https://rustify.pages.dev.
+With a Cloudflare API token: `npx wrangler pages deploy dist --project-name rustify --branch main`.
