@@ -1,5 +1,5 @@
 // Everything the page says about the app, in one place.
-export const VERSION = '1.2.1'
+export const VERSION = '1.2.2'
 export const EXE_SIZE = '18.6 MB'
 // Served by this site; copy the release build to public/Rustify.exe before deploying.
 export const DOWNLOAD_URL = '/Rustify.exe'
