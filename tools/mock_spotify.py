@@ -322,6 +322,15 @@ class H(BaseHTTPRequestHandler):
                   "snapshot_id": "s", "items": {"total": 0}, "_items": [], "_added": []}
             playlists.insert(0, pl)
             return self.send(201, {k: v for k, v in pl.items() if not k.startswith("_")})
+        elif (mm := re.match(r"/playlists/(\w+)/(items|tracks)$", p)) and m == "POST":
+            pl = next((x for x in playlists if x["id"] == mm.group(1)), None)
+            if pl is None: return self.send(404, {"error": {"status": 404, "message": "Not found"}})
+            by_uri = {t["uri"]: t for t in tracks}
+            for u in (data or {}).get("uris", []):
+                if u in by_uri:
+                    pl["_items"].append(by_uri[u]); pl["_added"].append("2026-12-19T07:00:00Z")
+            pl["items"] = {"total": len(pl["_items"])}
+            return self.send(201, {"snapshot_id": f"s{len(pl['_items'])}"})
         return self.send(204)
 
 if __name__ == "__main__":
