@@ -1,7 +1,8 @@
 import { useRef } from 'react'
 import { motion, useScroll, useTransform } from 'framer-motion'
 import Logo from './Logo'
-import { APK_URL, BLUE_DEEP, BLUE_LIGHT, BODY, DISPLAY, DOWNLOAD_URL, GITHUB_URL, VERSION } from '../brand'
+import { BLUE_DEEP, BLUE_LIGHT, BODY, DISPLAY, GITHUB_URL, VERSION } from '../brand'
+import { HeroDownloads } from './DownloadButtons'
 
 const label: React.CSSProperties = {
   fontSize: '10.5px', fontWeight: 500, letterSpacing: '0.16em', textTransform: 'uppercase',
@@ -102,23 +103,12 @@ export default function Hero() {
           Your Spotify library in a native Rust player. Ten times lighter on memory, with lyrics that move like the music.
         </motion.p>
 
-        {/* Oval buttons — true ellipses via border-radius: 50% */}
+        {/* Download buttons, one per platform */}
         <motion.div
           initial={{ opacity: 0, y: 18 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.8, delay: 0.58, ease: 'easeOut' }}
-          style={{ marginTop: '38px', display: 'flex', flexWrap: 'wrap', justifyContent: 'center', gap: '14px' }}
+          style={{ marginTop: '38px' }}
         >
-          {[{ href: DOWNLOAD_URL, text: 'Windows' }, { href: APK_URL, text: 'Android' }].map((b) => (
-            <motion.a
-              key={b.text}
-              href={b.href}
-              download
-              whileHover={{ backgroundColor: 'rgba(255,255,255,0.12)' }}
-              whileTap={{ scale: 0.97 }}
-              style={{ padding: '20px 52px', borderRadius: '50%', border: '1px solid rgba(255,255,255,0.6)', color: '#fff', textDecoration: 'none', fontSize: '12px', fontWeight: 500, letterSpacing: '0.22em', textTransform: 'uppercase', fontFamily: BODY, backgroundColor: 'rgba(255,255,255,0)' }}
-            >
-              {b.text}
-            </motion.a>
-          ))}
+          <HeroDownloads />
         </motion.div>
         <motion.span
           initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={{ duration: 0.8, delay: 0.72 }}

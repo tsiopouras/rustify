@@ -2,8 +2,9 @@ import { useEffect, useRef, useState } from 'react'
 import { animate, motion, useInView, useScroll, useTransform } from 'framer-motion'
 import Logo from './Logo'
 import FeatureTour from './FeatureTour'
+import { DownloadCards } from './DownloadButtons'
 import { Aurora } from './Hero'
-import { APK_SIZE, APK_URL, BLUE_DEEP, BLUE_LIGHT, BODY, CPU_LESS, DISPLAY, DOWNLOAD_URL, EXE_SIZE, GITHUB_URL, MEMORY_TIMES, VERSION } from '../brand'
+import { BLUE_DEEP, BLUE_LIGHT, BODY, CPU_LESS, DISPLAY, EXE_SIZE, GITHUB_URL, MEMORY_TIMES, VERSION } from '../brand'
 
 const serif = DISPLAY
 const sans = BODY
@@ -234,26 +235,7 @@ function Download() {
           </p>
         </Reveal>
         <Reveal delay={0.3}>
-          <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'center', gap: '28px 36px', marginTop: '40px' }}>
-            {[
-              { href: DOWNLOAD_URL, text: 'Download for Windows', meta: `${EXE_SIZE} · Windows 10 & 11 (64-bit)` },
-              { href: APK_URL, text: 'Download for Android', meta: `${APK_SIZE} · Android 8.0+ (64-bit)` },
-            ].map((b) => (
-              <div key={b.text} style={{ display: 'flex', flexDirection: 'column', alignItems: 'center' }}>
-                <motion.a
-                  href={b.href}
-                  download
-                  whileHover={{ scale: 1.04, boxShadow: '0 0 60px rgba(79,195,247,0.55)' }}
-                  whileTap={{ scale: 0.97 }}
-                  style={{ display: 'inline-block', padding: '26px 52px', borderRadius: '50%', background: `linear-gradient(135deg, ${BLUE_LIGHT}, ${BLUE_DEEP})`, color: '#fff', textDecoration: 'none', fontSize: '12px', fontWeight: 600, letterSpacing: '0.2em', textTransform: 'uppercase', fontFamily: sans, boxShadow: '0 0 34px rgba(30,107,229,0.45)' }}
-                >
-                  {b.text}
-                </motion.a>
-                <div style={{ fontFamily: sans, fontSize: '11px', letterSpacing: '0.14em', textTransform: 'uppercase', color: 'rgba(255,255,255,0.55)', marginTop: '16px' }}>{b.meta}</div>
-              </div>
-            ))}
-          </div>
-          <div style={{ fontFamily: sans, fontSize: '11px', letterSpacing: '0.16em', textTransform: 'uppercase', color: 'rgba(255,255,255,0.4)', marginTop: '18px' }}>Version {VERSION}</div>
+          <DownloadCards />
         </Reveal>
         <div className="grid md:grid-cols-2" style={{ gap: '18px', maxWidth: '820px', margin: '60px auto 0', textAlign: 'left' }}>
           {[
