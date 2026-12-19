@@ -1,0 +1,17 @@
+# rustify.website
+
+The Rustify landing page: Vite + React 19 + TypeScript, Tailwind CSS v4, framer-motion.
+
+```bash
+npm install
+npm run dev        # http://localhost:5173
+```
+
+## Deploying
+
+1. Copy the release build next to the page, so the Download buttons work:
+   `cp ../target/x86_64-pc-windows-gnu/release/rustify.exe public/Rustify.exe`
+2. `npm run build`. The `dist/` folder is the whole site; host it anywhere static
+   (Cloudflare Pages / Workers, Netlify, GitHub Pages).
+
+Version, file size, the download link and the performance numbers live in `src/brand.ts`.

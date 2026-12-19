@@ -1,0 +1,4 @@
+node_modules
+dist
+# The app itself is copied in at deploy time (see README), not committed.
+public/Rustify.exe
