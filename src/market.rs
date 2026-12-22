@@ -309,11 +309,26 @@ pub fn repo_of(link: &str) -> Option<String> {
 
 fn get(shield: &Shield, url: &str) -> Result<Option<String>, String> {
     shield.check(url)?;
-    let mut r = crate::net::agent().get(url).header("User-Agent", "Rustify").call().map_err(|e| format!("Couldn't connect: {e}"))?;
+    // Wikipedia turns away programs that don't say what they are.
+    let ua = concat!("Rustify/", env!("CARGO_PKG_VERSION"), " (desktop music player) ureq/3");
+    let call = || crate::net::agent().get(url).header("User-Agent", ua).call().map_err(|e| format!("Couldn't connect: {e}"));
+    let mut r = call()?;
+    for _ in 0..3 {
+        // Busy: wait as long as it asks (when that's short), then try again.
+        if r.status() != 429 {
+            break;
+        }
+        let wait = r.headers().get("retry-after").and_then(|v| v.to_str().ok()?.parse::<u64>().ok()).unwrap_or(2);
+        if wait > 60 {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_secs(wait.max(1)));
+        r = call()?;
+    }
     match r.status().as_u16() {
         200 => r.body_mut().with_config().limit(2_000_000).read_to_string().map(Some).map_err(|e| e.to_string()),
         404 => Ok(None),
-        403 | 429 => Err("GitHub is busy. Try again in a few minutes.".into()),
+        403 | 429 => Err(format!("{} is busy. Try again in a few minutes.", if url.contains("github") { "GitHub" } else { "The service" })),
         s => Err(format!("The site answered with an error ({s}).")),
     }
 }
@@ -427,24 +442,41 @@ pub struct Wiki {
     pub url: String,
 }
 
+/// How Wikipedia tells an artist from other things with the same name; the plain name comes last.
+const KINDS: [&str; 9] = [" (band)", " (musician)", " (singer)", " (rapper)", " (group)", " (DJ)", " (music producer)", " (duo)", ""];
+
 pub fn wiki(shield: &Shield, artist: &str) -> Result<Option<Wiki>, String> {
-    let q = urlencoding::encode(artist);
+    // The artist's own page, by name. (Searching finds lists of musicians for a name like Queen.)
+    let titles: Vec<String> = KINDS.iter().map(|k| format!("{}{k}", artist.replace('|', " "))).collect();
     let url = format!(
-        "{}/w/api.php?action=query&format=json&formatversion=2&redirects=1&generator=search&gsrsearch={q}%20(musician%20OR%20singer%20OR%20band%20OR%20rapper%20OR%20DJ)&gsrlimit=5&prop=extracts%7Cinfo&exintro=1&explaintext=1&exlimit=5&inprop=url",
-        crate::api::dev_override("RUSTIFY_WIKI_BASE").unwrap_or_else(|| "https://en.wikipedia.org".into())
+        "{}/w/api.php?action=query&format=json&formatversion=2&redirects=1&titles={}&prop=extracts%7Cinfo&exintro=1&explaintext=1&exlimit=max&inprop=url",
+        crate::api::dev_override("RUSTIFY_WIKI_BASE").unwrap_or_else(|| "https://en.wikipedia.org".into()),
+        urlencoding::encode(&titles.join("|"))
     );
     Ok(get(shield, &url)?.and_then(|t| parse_wiki(&t, artist)))
 }
+
+const MUSIC: [&str; 22] = [
+    "band", "musician", "musicians", "singer", "singers", "rapper", "rappers", "dj", "duo", "songwriter", "composer", "producer", "group", "vocalist", "guitarist",
+    "pianist", "orchestra", "trio", "music", "drummer", "violinist", "choir",
+];
 
 fn parse_wiki(json: &str, artist: &str) -> Option<Wiki> {
     let plain = |s: &str| s.split(" (").next().unwrap_or(s).chars().filter(|c| c.is_alphanumeric()).collect::<String>().to_lowercase();
     let want = plain(artist);
     let v: serde_json::Value = serde_json::from_str(json).ok()?;
     let mut pages = v["query"]["pages"].as_array()?.clone();
-    pages.sort_by_key(|p| p["index"].as_u64().unwrap_or(99));
+    let kind = |p: &serde_json::Value| KINDS.iter().position(|k| !k.is_empty() && p["title"].as_str().unwrap_or("").ends_with(k)).unwrap_or(KINDS.len());
+    pages.sort_by_key(kind);
     // Only a page that's really named after them (never an album, or someone else).
     pages.iter().filter(|p| plain(p["title"].as_str().unwrap_or("")) == want && !want.is_empty()).find_map(|p| {
         let text = p["extract"].as_str().map(str::trim).filter(|t| t.len() > 60 && !t.contains("may refer to"))?;
+        // The plain name may be a king, a city or a bird.
+        let start: String = text.chars().take(400).collect::<String>().to_lowercase();
+        let words: Vec<&str> = start.split(|c: char| !c.is_alphanumeric()).collect();
+        if !words.iter().any(|w| MUSIC.contains(w)) {
+            return None;
+        }
         let short = text.split('\n').find(|l| l.len() > 60).unwrap_or(text);
         Some(Wiki { title: p["title"].as_str()?.into(), text: short.into(), url: p["fullurl"].as_str().filter(|u| u.starts_with("https://en.wikipedia.org/")).unwrap_or("").into() })
     })
@@ -569,6 +601,22 @@ mod tests {
         assert!(list.len() > 5 && list.iter().all(|t| !t.looks.is_empty()));
     }
 
+    /// Live: `cargo test live_services -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn live_services() {
+        let shield = Shield::new(Default::default(), true);
+        let found: Vec<_> = ["kJQP7kiw5Fk", "9bZkp7q19f0", "JGwWNGJdvx8", "fJ9rUzIMcZQ"].map(|v| (v, cuts(&shield, v).unwrap())).into();
+        println!("{found:?}");
+        assert!(found.iter().any(|(_, c)| !c.is_empty()));
+        for who in ["Daft Punk", "Queen", "Eminem", "Drake"] {
+            let w = wiki(&shield, who);
+            println!("{who}: {}", w.as_ref().map(|w| w.as_ref().map_or("none".into(), |w| format!("{} | {}", w.url, w.text.chars().take(90).collect::<String>()))).unwrap_or_else(|e| e.clone()));
+            assert!(w.unwrap().is_some(), "{who}");
+            std::thread::sleep(std::time::Duration::from_secs(4));
+        }
+    }
+
     #[test]
     fn cut_list() {
         let j = r#"[{"videoID":"other","segments":[{"segment":[0,99],"actionType":"skip"}]},
@@ -584,6 +632,9 @@ mod tests {
         assert_eq!(parse_wiki(&j, "Adele").map(|w| w.text).as_deref(), Some(long));
         assert!(parse_wiki(&j, "Adelen").is_none());
         assert!(parse_wiki("{}", "Adele").is_none());
+        let j = r#"{"query":{"pages":[{"title":"Queen","extract":"A queen is a woman who rules a country, or the wife of a king who rules one."},{"title":"Queen (band)","extract":"Queen are a British rock band formed in London in 1970 by Freddie Mercury and others."}]}}"#;
+        assert!(parse_wiki(j, "Queen").unwrap().text.starts_with("Queen are"));
+        assert!(parse_wiki(&j.replace("(band)", "(chess)"), "Queen").is_none_or(|w| !w.text.starts_with("A queen")));
     }
 
     #[test]
