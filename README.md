@@ -37,7 +37,7 @@ Rustify is a music player for your **real Spotify account**, for **Windows, macO
 | | **Rustify** | **Official Spotify desktop app** |
 |---|---|---|
 | **UI technology** | Native Rust + egui, drawn with OpenGL. Spotify's official player runs hidden in the Edge engine that comes with Windows | Chromium Embedded Framework (a full browser engine) |
-| **Download** | One ~19 MB `.exe`, no installer | Installer plus a bundled browser runtime |
+| **Download** | One ~20 MB `.exe`, no installer | Installer plus a bundled browser runtime |
 | **Memory** | **10× less** than the Spotify app in our side-by-side test | Several Chromium processes |
 | **CPU** | **64% less** than the Spotify app in our side-by-side test. Redraws about once a second when paused, and every few seconds while minimised | — |
 | **Lyrics** | Synced, word-by-word sweep, full screen over the cover's colours, select and copy | Synced lyrics (Spotify's own catalogue) |
