@@ -1,4 +1,5 @@
 pub mod collection;
+pub mod extras;
 pub mod freeui;
 pub mod modals;
 pub mod nowplaying;

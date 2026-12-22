@@ -1,6 +1,6 @@
 //! Rustify's visual system: palettes, typography, egui style and painting helpers.
 
-use crate::config::{AccentId, Settings, ThemeId};
+use crate::config::{AccentId, CustomTheme, Settings, ThemeId};
 use eframe::egui::{
     self, epaint::Vertex, Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId,
     Mesh, Painter, Pos2, Rect, Shadow, Stroke, TextStyle, Vec2,
@@ -71,9 +71,137 @@ impl Palette {
         }
     }
 
+    /// The palette these settings ask for (before any cover colours).
+    pub fn of(s: &Settings) -> Self {
+        match s.custom_theme.and_then(|i| s.custom_themes.get(i)) {
+            Some(t) => Self::custom(t),
+            None => Self::new(s.theme, s.accent),
+        }
+    }
+
+    /// Five chosen colours → a whole palette. Rustify's screens are made for light text on dark,
+    /// so a bright background is darkened and text that would be hard to read is lightened.
+    pub fn custom(t: &CustomTheme) -> Self {
+        let c = |[r, g, b]: [u8; 3]| Color32::from_rgb(r, g, b);
+        let bg = darken_to(c(t.background), 0.05);
+        let surface = darken_to(c(t.cards), 0.09);
+        let mut text = c(t.text);
+        for _ in 0..20 {
+            if contrast(text, surface) >= 7.0 {
+                break;
+            }
+            text = lerp_color(text, Color32::WHITE, 0.2);
+        }
+        let up = |k: f32| lerp_color(surface, Color32::WHITE, k);
+        let readable = |mut a: Color32| {
+            while contrast(a, surface) < 3.0 {
+                a = lerp_color(a, Color32::WHITE, 0.12);
+            }
+            a
+        };
+        let (accent, accent2) = (readable(c(t.accent)), c(t.accent2));
+        let on = lerp_color(accent, accent2, 0.5);
+        Self {
+            bg,
+            sidebar: lerp_color(bg, Color32::BLACK, 0.28),
+            surface,
+            surface_hover: up(0.06),
+            elevated: up(0.045),
+            border: up(0.1),
+            text,
+            text_dim: lerp_color(text, surface, 0.32),
+            text_faint: lerp_color(text, surface, 0.52),
+            accent,
+            accent2,
+            on_accent: if contrast(on, rgb(0x0c0c10)) >= contrast(on, Color32::WHITE) { rgb(0x0c0c10) } else { Color32::WHITE },
+            ..Self::new(ThemeId::Graphite, AccentId::Ocean)
+        }
+    }
+
+    /// This palette leaning toward a cover's colour: same brightness, its hue, its accent.
+    pub fn with_cover(&self, cover: Color32) -> Self {
+        let [r, g, b, _] = cover.to_array().map(|v| v as f32);
+        let top = r.max(g).max(b).max(1.0);
+        let lit = Color32::from_rgb((r / top * 235.0) as u8, (g / top * 235.0) as u8, (b / top * 235.0) as u8);
+        let lean = |c: Color32, k: f32| {
+            let level = luminance(c);
+            let mut tone = lit;
+            // The cover's colour, as dark as the one it colours.
+            for _ in 0..40 {
+                if luminance(tone) <= level.max(0.003) {
+                    break;
+                }
+                tone = lerp_color(tone, Color32::BLACK, 0.12);
+            }
+            lerp_color(c, tone, k)
+        };
+        let mut accent = lit;
+        while contrast(accent, self.surface) < 4.0 {
+            accent = lerp_color(accent, Color32::WHITE, 0.12);
+        }
+        let accent2 = lerp_color(accent, Color32::BLACK, 0.3);
+        Self {
+            bg: lean(self.bg, 0.6),
+            sidebar: lean(self.sidebar, 0.5),
+            surface: lean(self.surface, 0.6),
+            surface_hover: lean(self.surface_hover, 0.6),
+            elevated: lean(self.elevated, 0.6),
+            border: lean(self.border, 0.6),
+            accent,
+            accent2,
+            on_accent: rgb(0x0c0c10),
+            ..*self
+        }
+    }
+
     /// A single "mid" accent for text and thin strokes.
     pub fn accent_mid(&self) -> Color32 {
         lerp_color(self.accent, self.accent2, 0.35)
+    }
+}
+
+/// Relative luminance, 0 (black) to 1 (white).
+fn luminance(c: Color32) -> f32 {
+    let l = |v: u8| {
+        let v = v as f32 / 255.0;
+        if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+    };
+    0.2126 * l(c.r()) + 0.7152 * l(c.g()) + 0.0722 * l(c.b())
+}
+
+/// WCAG contrast ratio between two colours.
+fn contrast(a: Color32, b: Color32) -> f32 {
+    let (a, b) = (luminance(a), luminance(b));
+    (a.max(b) + 0.05) / (a.min(b) + 0.05)
+}
+
+/// The colour, darkened until its luminance is at most `max`.
+fn darken_to(mut c: Color32, max: f32) -> Color32 {
+    while luminance(c) > max {
+        c = lerp_color(c, Color32::BLACK, 0.08);
+    }
+    c
+}
+
+impl Palette {
+    /// Part of the way (0..1) from this palette to another.
+    pub fn toward(&self, o: &Self, k: f32) -> Self {
+        let l = |a, b| lerp_color(a, b, k);
+        Self {
+            bg: l(self.bg, o.bg),
+            sidebar: l(self.sidebar, o.sidebar),
+            surface: l(self.surface, o.surface),
+            surface_hover: l(self.surface_hover, o.surface_hover),
+            elevated: l(self.elevated, o.elevated),
+            border: l(self.border, o.border),
+            text: l(self.text, o.text),
+            text_dim: l(self.text_dim, o.text_dim),
+            text_faint: l(self.text_faint, o.text_faint),
+            accent: l(self.accent, o.accent),
+            accent2: l(self.accent2, o.accent2),
+            on_accent: if k < 0.5 { self.on_accent } else { o.on_accent },
+            ..*self
+        }
     }
 }
 
@@ -468,4 +596,30 @@ pub fn draw_art_placeholder(painter: &Painter, rect: Rect, radius: u8, p: &Palet
         regular(rect.height() * 0.38),
         p.text_faint,
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn custom_themes_stay_readable() {
+        let bad = |c: [u8; 3]| CustomTheme { name: "x".into(), background: c, cards: c, text: c, accent: c, accent2: c };
+        for c in [[255, 255, 255], [0, 0, 0], [255, 230, 0], [0, 0, 255], [128, 128, 128], [90, 0, 10]] {
+            let p = Palette::custom(&bad(c));
+            assert!(contrast(p.text, p.surface) >= 4.5 && contrast(p.text, p.bg) >= 4.5, "{c:?} {p:?}");
+            assert!(contrast(p.accent, p.surface) >= 2.9, "{c:?}");
+            let q = p.with_cover(Color32::from_rgb(c[0], c[1], c[2]));
+            assert!(contrast(q.text, q.surface) >= 4.5 && contrast(q.accent, q.surface) >= 2.9, "{c:?} {q:?}");
+        }
+    }
+
+    #[test]
+    fn theme_codes() {
+        let t = CustomTheme { name: "Θάλασσα - 2".into(), background: [1, 2, 3], cards: [4, 5, 6], text: [250, 251, 252], accent: [7, 8, 9], accent2: [10, 11, 12] };
+        assert_eq!(CustomTheme::from_code(&format!(" {}\n", t.code())), Some(t));
+        for junk in ["", "RUSTIFY-", "RUSTIFY-zz-x", "RUSTIFY-é00000000000000000000000000000-x", "hello"] {
+            assert_eq!(CustomTheme::from_code(junk), None, "{junk}");
+        }
+    }
 }

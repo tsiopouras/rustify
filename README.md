@@ -60,10 +60,15 @@ Rustify is a music player for your **real Spotify account**, for **Windows, macO
   - Click a line to jump to it; select and copy.
   - Animated instrumental breaks and a timing offset.
   - A live lyrics card in Now Playing, and a full-screen view with cover, controls and lyrics over a moving background painted from the cover's colours.
+  - **Translation** under each line in your language, and **Japanese and Korean in Latin letters** so you can sing along.
+  - **Lyric cards**: turn your favourite lines into a picture to share.
 - **Mini player**: a compact bar or a large-artwork card, pin on top, live lyric line, scroll to change the volume.
 - **Rustify Rewind**: your year in music as a story, with minutes, top songs, artists, albums and genres, new artists, your biggest day, streaks, a listening personality, and a summary card you can save as an image. It drops each year on the same day as Spotify Wrapped.
 - **Stats, any time**: minutes, top songs, artists and albums, and when you listen, for the last 7 days, 30 days, this year or all time. Kept only on your PC.
 - **Smart playlists**: playlists that fill themselves from rules, such as "On repeat", "Forgotten favourites" or "Recently added", or your own.
+- **Never-ending music**: when your list runs out, similar songs keep playing (you can turn it off).
+- **Smart shuffle**: spreads each artist's songs out instead of bunching them together.
+- **Gapless**: in Free mode the next song is ready before this one ends, so albums flow without a pause.
 - **Song radio**: start a radio from any song, using its artist and the artists you play alongside them.
 - **Your own music files**: point Rustify at your music folders and it plays them itself, including **lossless FLAC, WAV and ALAC**, with tags and covers.
 - **Sound**: a 10-band equalizer with presets, volume levelling, crossfade, karaoke (singer reduced) and a live visualizer. These apply to everything Rustify plays itself.
@@ -78,8 +83,15 @@ Rustify is a music player for your **real Spotify account**, for **Windows, macO
 - **Rustify Shield**: built-in ad/tracker blocklist, strict mode, live connection log, your own rules.
 - **Personal**
   - 6 dark themes and 8 accent colours. *Graphite + Ocean blue* is the signature look.
+  - **Your own themes**: pick every colour and watch the app change as you do, then share the theme as a short code.
+  - **Theme from the cover**: the whole app takes on the colours of the song that's playing.
   - Density, artwork corners, interface size, motion.
   - **Discord status**, **Start with Windows** (resumes your last song), and a custom title bar.
+- **Looks after itself**
+  - **Updates itself** on Windows and Linux: one click downloads the new version, checks it and restarts. (On macOS and Android it opens the website for you.)
+  - **Fix it**: checks your internet, sound, Spotify, Audius, YouTube and lyrics, and repairs what it can.
+  - **Library backups** every day, with one-click restore.
+  - **Problem reports** you can read before sending. Nothing is sent by itself.
 - **Quick jump (Ctrl K)**, keyboard shortcuts (press `?`), and remembered preferences and window position.
 
 ## Getting started
@@ -133,6 +145,8 @@ Rustify uses only official, documented services, so some things are outside its 
 - **Audio quality / Lossless:** that Spotify app streams at whatever quality it's set to, Lossless included where your plan offers it. The API doesn't report the stream format, so Rustify shows no Hi-Fi badge rather than a guess.
 - **Ads:** playback control requires Premium, and Premium has no ads. Rustify doesn't modify Spotify's apps.
 - **Lyrics** come from [LRCLIB](https://lrclib.net), an open community database. Spotify's own lyrics are only available to Spotify's apps. Many songs there have exact word timings: those light up word by word as they're sung, and long notes glow while they're held. For songs that only have line timings the sweep inside a line is an estimate, and no note is shown as held. If the only lyrics are for a different version of the song (a longer music video, say), they're shown without timing rather than out of sync.
+- **Translation** sends the lyrics' text (not the song or who you are) to [MyMemory](https://mymemory.translated.net), which has a daily limit, or to DeepL with your own key. It's off until you choose a language, and machine translations of songs can be clumsy. Japanese readings come from a dictionary, so names and unusual words can be wrong.
+- **Gapless** and equalizer-style effects apply to what Rustify plays itself, not to Spotify's own player.
 - **Free mode** plays what Audius hosts: millions of full songs, mostly by independent artists. Songs Audius doesn't have are listed as "not found", never swapped for previews.
 - **Importing:**
   - YouTube, SoundCloud, Apple Music playlists and Amazon Music don't let apps read playlists. Without Premium, Spotify doesn't either.
@@ -214,6 +228,6 @@ Releases follow [`.github/RELEASE_TEMPLATE.md`](.github/RELEASE_TEMPLATE.md).
 
 Created by **Trampis**, **Gvnx** and **Claude**.
 
-Built with [egui](https://github.com/emilk/egui). Typeface [Inter](https://rsms.me/inter/) (SIL OFL, see `assets/`), icons [Phosphor](https://phosphoricons.com), lyrics by [LRCLIB](https://lrclib.net), Free-mode music from [Audius](https://audius.co).
+Built with [egui](https://github.com/emilk/egui). Typeface [Inter](https://rsms.me/inter/) (SIL OFL, see `assets/`), icons [Phosphor](https://phosphoricons.com), lyrics by [LRCLIB](https://lrclib.net), Free-mode music from [Audius](https://audius.co). Japanese readings use the IPADIC dictionary (`assets/ja.dict.LICENSE.txt`).
 
 Rustify is an independent project that uses the Spotify Web API. It is not affiliated with, sponsored or endorsed by Spotify. Spotify is a trademark of Spotify AB.

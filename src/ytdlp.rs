@@ -257,13 +257,14 @@ fn checksum(list: &str, name: &str) -> Option<String> {
 }
 
 /// Download to `to` and check it. The file only appears under its name once it's verified.
-fn download(shield: &Shield, url: &str, sum: &str, to: &Path) -> Result<(), String> {
+/// `got` counts the bytes received so far.
+pub fn download(shield: &Shield, url: &str, sum: &str, to: &Path, got: Option<&std::sync::atomic::AtomicU64>) -> Result<(), String> {
     use sha2::{Digest, Sha256};
     shield.trust_url(url);
     shield.check(url)?;
     let _ = crate::net::agent(); // installs the TLS provider
     let agent: ureq::Agent = ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(900))).timeout_connect(Some(Duration::from_secs(20))).tls_config(crate::net::tls()).build().into();
-    let fail = |e: String| format!("Couldn't download from GitHub: {e}");
+    let fail = |e: String| format!("Couldn't download from {}: {e}", crate::net::host_of(url));
     let mut body = agent.get(url).call().map_err(|e| fail(e.to_string()))?.into_body().into_reader();
     let part = to.with_extension("part");
     let mut file = std::fs::File::create(&part).map_err(|e| e.to_string())?;
@@ -275,11 +276,14 @@ fn download(shield: &Shield, url: &str, sum: &str, to: &Path) -> Result<(), Stri
             break;
         }
         hash.update(&buf[..n]);
+        if let Some(got) = got {
+            got.fetch_add(n as u64, Ordering::Relaxed);
+        }
         file.write_all(&buf[..n]).map_err(|e| e.to_string())?;
     }
     drop(file);
-    let got: String = hash.finalize().iter().map(|b| format!("{b:02x}")).collect();
-    if got != sum {
+    let sha: String = hash.finalize().iter().map(|b| format!("{b:02x}")).collect();
+    if sha != sum {
         let _ = std::fs::remove_file(&part);
         return Err("A download didn't match its published checksum, so it was deleted. Try again.".into());
     }
@@ -343,12 +347,12 @@ fn unzip_one(zip: &Path, name: &str, to: &Path) -> Result<(), String> {
 }
 
 #[cfg(unix)]
-fn make_runnable(p: &Path) -> Result<(), String> {
+pub fn make_runnable(p: &Path) -> Result<(), String> {
     use std::os::unix::fs::PermissionsExt;
     std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o755)).map_err(|e| e.to_string())
 }
 #[cfg(not(unix))]
-fn make_runnable(_: &Path) -> Result<(), String> {
+pub fn make_runnable(_: &Path) -> Result<(), String> {
     Ok(())
 }
 
@@ -364,7 +368,7 @@ pub fn set_up(shield: &Shield) -> Result<(), String> {
     let base = "https://github.com/yt-dlp/yt-dlp/releases/latest/download";
     let sum = checksum(&text(shield, &format!("{base}/SHA2-256SUMS"))?, ytdlp).ok_or("GitHub's checksum list doesn't have yt-dlp in it.")?;
     let fresh = dir.join("yt-dlp.new");
-    download(shield, &format!("{base}/{ytdlp}"), &sum, &fresh)?;
+    download(shield, &format!("{base}/{ytdlp}"), &sum, &fresh, None)?;
     make_runnable(&fresh)?;
     std::fs::rename(&fresh, dir.join(exe("yt-dlp"))).map_err(|e| format!("Couldn't replace yt-dlp ({e}). Stop the music and try again."))?;
     let own = dir.join(exe("deno"));
@@ -372,7 +376,7 @@ pub fn set_up(shield: &Shield) -> Result<(), String> {
         let base = "https://github.com/denoland/deno/releases/latest/download";
         let sum = checksum(&text(shield, &format!("{base}/{deno}.sha256sum"))?, deno).ok_or("GitHub's checksum for Deno couldn't be read.")?;
         let zip = dir.join("deno.zip");
-        download(shield, &format!("{base}/{deno}"), &sum, &zip)?;
+        download(shield, &format!("{base}/{deno}"), &sum, &zip, None)?;
         let done = unzip_one(&zip, &exe("deno"), &own).and_then(|_| make_runnable(&own));
         let _ = std::fs::remove_file(&zip);
         done?;

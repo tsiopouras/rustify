@@ -204,7 +204,9 @@ fn phone_mini_player(app: &mut App, ui: &mut Ui) {
     theme::gradient_rounded(ui.ctx(), ui.painter(), card, 12, glow, pal.surface, Vec2::new(1.0, 0.25));
     // Tap anywhere but the buttons: the full-screen player, with lyrics.
     let open = ui.interact(card, Id::unique("phone_mini_open"), Sense::click());
-    paint_art(app, ui, Rect::from_min_size(card.min + Vec2::new(8.0, 8.0), Vec2::splat(card.height() - 16.0)), t.image(300), 6, icon::MUSIC_NOTES);
+    let art = Rect::from_min_size(card.min + Vec2::new(8.0, 8.0), Vec2::splat(card.height() - 16.0));
+    ui.ctx().data_mut(|d| d.insert_temp(super::nowplaying::cover_spot(false), art));
+    paint_art(app, ui, art, t.image(300), 6, icon::MUSIC_NOTES);
     let text_left = card.left() + card.height() + 2.0;
     let buttons_w = 96.0;
     let mut txt = ui.new_child(UiBuilder::new().max_rect(Rect::from_min_max(Pos2::new(text_left, card.top() + 11.0), Pos2::new(card.right() - buttons_w, card.bottom()))).layout(Layout::top_down(Align::Min)));
@@ -559,7 +561,7 @@ fn sidebar_library(app: &mut App, ui: &mut Ui) {
             app.act(Action::Nav(Route::Liked));
         }
         let lists: Vec<(String, String, usize, Option<String>)> =
-            app.free_lib.playlists.iter().map(|p| (p.id.clone(), p.name.clone(), p.tracks.len(), p.image().map(str::to_owned))).collect();
+            app.free_lib.playlists.iter().map(|p| (p.id.clone(), p.name.clone(), p.tracks.len(), p.image())).collect();
         smart_rows(app, ui);
         if !app.s.music_folders.is_empty() {
             let route = Route::Playlist("local:files".into());
@@ -920,6 +922,7 @@ fn now_playing_info(app: &mut App, ui: &mut Ui) {
     };
     let url = track.image(64).map(str::to_owned);
     let (rect, resp) = ui.allocate_exact_size(Vec2::splat(56.0), Sense::click());
+    ui.ctx().data_mut(|d| d.insert_temp(super::nowplaying::cover_spot(false), rect));
     paint_art(app, ui, rect, url.as_deref(), 6, icon::MUSIC_NOTES);
     let hover = anim(ui, resp.id.with("h"), resp.hovered());
     if hover > 0.0 {

@@ -132,7 +132,37 @@ function Features() {
     <section id="features" style={{ position: 'relative', padding: 'clamp(72px, 12vw, 120px) 20px', background: 'linear-gradient(to bottom, #04070f, #000)', overflow: 'hidden' }}>
       <Head kicker="Features" light="More than" bold="a new skin" sub="Everything you expect from your Spotify library, plus everything the official app leaves out. Watch it in action." />
       <FeatureTour />
+      <Fresh />
     </section>
+  )
+}
+
+/* ---------- New in this version ---------- */
+const FRESH: [string, string][] = [
+  ['Your own themes', 'Pick every colour, watch the app change, share it as a code.'],
+  ['Colours from the cover', 'The whole app takes on the colours of the song.'],
+  ['Lyrics in your language', 'A translation under each line, and Japanese and Korean in Latin letters.'],
+  ['Lyric cards', 'Turn your favourite lines into a picture to share.'],
+  ['Never-ending music', 'When your list runs out, similar songs keep playing.'],
+  ['Gapless & smart shuffle', 'No pause between songs in Free mode, no artist twice in a row if it can be helped.'],
+  ['Updates itself', 'One click on Windows and Linux, checked before it installs.'],
+  ['Fix it', 'One button checks everything and repairs what it can.'],
+  ['Library backups', 'Kept every day. Restore with one click.'],
+]
+
+function Fresh() {
+  return (
+    <div style={{ maxWidth: '1120px', margin: 'clamp(64px, 10vw, 110px) auto 0' }}>
+      <Reveal style={{ ...eyebrow, textAlign: 'center' }}>New in {VERSION}</Reveal>
+      <div className="grid sm:grid-cols-2 lg:grid-cols-3" style={{ gap: '14px', marginTop: '28px' }}>
+        {FRESH.map(([t, d], i) => (
+          <Reveal key={t} delay={(i % 3) * 0.08} y={24} style={{ padding: '22px 24px', borderRadius: '20px', background: 'rgba(255,255,255,0.035)', border: '1px solid rgba(255,255,255,0.09)' }}>
+            <div style={{ fontFamily: serif, fontSize: '19px', fontWeight: 700, letterSpacing: '-0.02em' }}>{t}</div>
+            <p style={{ fontFamily: sans, fontSize: '14px', lineHeight: 1.55, color: 'rgba(255,255,255,0.65)', marginTop: '6px' }}>{d}</p>
+          </Reveal>
+        ))}
+      </div>
+    </div>
   )
 }
 
@@ -147,7 +177,9 @@ const rows: [string, string, string][] = [
   ['Works without a Spotify account', 'Free mode: Audius, your files, YouTube', '—'],
   ['Import from other apps', '6 apps + any CSV', '—'],
   ['Rule-based smart playlists', '✓', '—'],
-  ['Themes & accent colours', '6 themes × 8 accents', '—'],
+  ['Themes', '6 themes, 8 accents and your own', '—'],
+  ['App colours from the album cover', '✓', '—'],
+  ['Japanese & Korean lyrics in Latin letters', '✓', '—'],
   ['ListenBrainz scrobbling', '✓', '—'],
 ]
 
@@ -280,8 +312,8 @@ function SiteFooter() {
           <div style={h}>Privacy</div>
           <p style={small}>
             Rustify has no servers and no analytics. Your Spotify sign-in is kept in Windows Credential Manager, and your history and stats
-            stay in a file on your PC. The app talks only to the services you use: Spotify, LRCLIB for lyrics and, if you turn them on, Audius,
-            YouTube through your yt-dlp, ListenBrainz, Last.fm and Discord. This site sets no cookies and loads nothing from other sites.
+            stay in a file on your PC. The app talks only to the services you use: Spotify, LRCLIB for lyrics, this site to look for updates (you can turn that off) and, if you turn them on, Audius,
+            YouTube through your yt-dlp, ListenBrainz, Last.fm, Discord and lyric translation. This site sets no cookies and loads nothing from other sites.
           </p>
         </div>
         <div id="terms" style={{ scrollMarginTop: '100px' }}>

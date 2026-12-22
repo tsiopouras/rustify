@@ -96,6 +96,24 @@ fn segmented<T: PartialEq + Copy>(ui: &mut Ui, pal: &Palette, value: &mut T, opt
     changed
 }
 
+/// A small picture of the app in a theme's colours.
+pub fn theme_tile(ui: &Ui, rect: Rect, tp: &Palette, name: &str, blurb: &str) {
+    let p = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
+    p.rect_filled(rect, 10, tp.bg);
+    let side = Rect::from_min_size(rect.min, Vec2::new(rect.width() * 0.28, rect.height()));
+    p.rect_filled(side, egui::CornerRadius { nw: 10, sw: 10, ne: 0, se: 0 }, tp.sidebar);
+    p.rect_filled(Rect::from_min_size(rect.min + Vec2::new(rect.width() * 0.36, 14.0), Vec2::new(rect.width() * 0.5, 10.0)), 3, tp.surface_hover);
+    p.circle_filled(Pos2::new(rect.right() - 24.0, rect.top() + 22.0), 8.0, tp.accent);
+    let x = rect.left() + rect.width() * 0.36;
+    let line = |text: &str, font: egui::FontId, color| {
+        let mut job = egui::text::LayoutJob::simple_singleline(text.to_string(), font, color);
+        job.wrap = egui::text::TextWrapping::truncate_at_width(rect.right() - x - 8.0);
+        p.layout_job(job)
+    };
+    p.galley(Pos2::new(x, rect.bottom() - 34.0), line(name, theme::bold(13.0), tp.text), tp.text);
+    p.galley(Pos2::new(x, rect.bottom() - 17.0), line(blurb, theme::regular(10.5), tp.text_dim), tp.text_dim);
+}
+
 pub fn settings(app: &mut App, ui: &mut Ui) {
     let pal = app.pal;
     app.page_tint = Some(pal.surface_hover);
@@ -347,23 +365,21 @@ pub fn settings(app: &mut App, ui: &mut Ui) {
             let t = ThemeId::ALL[i];
             let tp = Palette::new(t, app.s.accent);
             let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 92.0), Sense::click());
-            let sel = app.s.theme == t;
+            let sel = app.s.theme == t && app.s.custom_theme.is_none();
             let hover = anim(ui, resp.id.with("h"), resp.hovered());
+            theme_tile(ui, rect, &tp, t.name(), t.blurb());
             let p = ui.painter();
-            p.rect_filled(rect, 10, tp.bg);
-            let side = Rect::from_min_size(rect.min, Vec2::new(rect.width() * 0.28, rect.height()));
-            p.rect_filled(side, egui::CornerRadius { nw: 10, sw: 10, ne: 0, se: 0 }, tp.sidebar);
-            p.rect_filled(Rect::from_min_size(rect.min + Vec2::new(rect.width() * 0.36, 14.0), Vec2::new(rect.width() * 0.5, 10.0)), 3, tp.surface_hover);
-            p.circle_filled(Pos2::new(rect.right() - 24.0, rect.top() + 22.0), 8.0, tp.accent);
-            p.text(Pos2::new(rect.left() + rect.width() * 0.36, rect.bottom() - 34.0), Align2::LEFT_TOP, t.name(), theme::bold(13.0), tp.text);
-            p.text(Pos2::new(rect.left() + rect.width() * 0.36, rect.bottom() - 17.0), Align2::LEFT_TOP, t.blurb(), theme::regular(10.5), tp.text_dim);
             let stroke = if sel { egui::Stroke::new(2.0, pal.accent_mid()) } else { egui::Stroke::new(1.0, theme::lerp_color(pal.border, pal.text_dim, hover)) };
             p.rect_stroke(rect, 10, stroke, egui::StrokeKind::Inside);
             if resp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
                 app.s.theme = t;
+                app.s.custom_theme = None;
                 app.dirty = true;
             }
         });
+        super::extras::theme_tiles(app, ui);
+        // Your own themes bring their own accents.
+        if app.s.custom_theme.is_none() {
         ui.add_space(12.0);
         ui.label(RichText::new("Accent colour").font(theme::semibold(14.0)).color(pal.text));
         ui.add_space(6.0);
@@ -382,7 +398,13 @@ pub fn settings(app: &mut App, ui: &mut Ui) {
                 }
             }
         });
+        }
         ui.add_space(14.0);
+        let mut v = app.s.cover_theme;
+        if switch_row(ui, &pal, "Theme from the cover", "The whole app takes on the colours of the song that's playing.", &mut v) {
+            app.s.cover_theme = v;
+            app.dirty = true;
+        }
         let mut d = app.s.density;
         row(ui, &pal, "Interface density", "Row heights and spacing in lists.", |ui| {
             if segmented(ui, &pal, &mut d, &[(Density::Compact, "Compact"), (Density::Comfortable, "Comfortable"), (Density::Spacious, "Spacious")]) {
@@ -466,6 +488,40 @@ pub fn settings(app: &mut App, ui: &mut Ui) {
                         crate::player::request_in_app_start();
                     }
                 });
+            }
+        }
+        let mut v = app.s.endless;
+        if switch_row(ui, &pal, "Never-ending music", "When your playlist or queue runs out, keep playing songs like the last one.", &mut v) {
+            app.s.endless = v;
+            app.dirty = true;
+        }
+        if app.free_mode() {
+            let mut v = app.s.smart_shuffle;
+            if switch_row(ui, &pal, "Smart shuffle", "Shuffle doesn't play the same artist twice in a row, and leaves songs you heard recently for later.", &mut v) {
+                app.s.smart_shuffle = v;
+                app.dirty = true;
+                app.apply_sound();
+            }
+            let used = app.played_size.get_or_insert_with(|| spawn(ui.ctx(), || crate::free::usage(&crate::free::played_dir()))).ready().copied();
+            let desc = match used {
+                Some((n, b)) if n > 0 => format!("Songs you've played start at once the next time, even without internet. Now: {}, {:.0} MB. The ones unused for longest go first.", super::widgets::songs(n), b as f64 / 1e6),
+                _ => "Songs you've played start at once the next time, even without internet.".into(),
+            };
+            let mut mb = app.s.keep_played_mb;
+            row(ui, &pal, "Keep played songs", &desc, |ui| {
+                segmented(ui, &pal, &mut mb, &[(0, "Off"), (512, "500 MB"), (1024, "1 GB"), (5120, "5 GB")]);
+            });
+            if mb != app.s.keep_played_mb {
+                app.s.keep_played_mb = mb;
+                app.dirty = true;
+                app.played_size = None;
+                crate::free::set_keep_played(mb);
+            }
+            let mut v = app.s.real_covers;
+            if switch_row(ui, &pal, "Real album covers", "YouTube songs show their album's cover (looked up on Deezer by artist and title) instead of the video's picture.", &mut v) {
+                app.s.real_covers = v;
+                app.dirty = true;
+                app.apply_sound();
             }
         }
         // Keyboard things: desktop only.
@@ -727,6 +783,17 @@ pub fn settings(app: &mut App, ui: &mut Ui) {
             app.s.lyrics_offset_ms = off as i64;
             app.dirty = true;
         }
+        let mut v = app.s.romanize;
+        if switch_row(ui, &pal, "Japanese and Korean in our letters", "How each line is read, under it. Worked out on this device.", &mut v) {
+            app.s.romanize = v;
+            app.dirty = true;
+        }
+        let name = crate::translate::LANGUAGES.iter().find(|l| l.0 == app.s.translate_to).map_or("Off", |l| l.1);
+        row(ui, &pal, "Translation", "Each line in your language, under it.", |ui| {
+            if pill(ui, &pal, name, false).clicked() {
+                app.act(Action::OpenModal(|| Modal::Translate));
+            }
+        });
     });
 
     // Privacy
@@ -742,6 +809,40 @@ pub fn settings(app: &mut App, ui: &mut Ui) {
     section(ui, &pal, icon::GEAR, "Application", |ui| {
         if app.cache_size.is_none() {
             app.cache_size = Some(spawn(ui.ctx(), net::art_cache_size));
+        }
+        use crate::update::State;
+        let status = match &app.update {
+            State::Available(r) => format!("Rustify {} is ready to install.", r.version),
+            State::Installing(..) => "Installing the new version…".into(),
+            State::Ready(_) => "The new version starts when you reopen Rustify.".into(),
+            State::Checking(..) => "Checking…".into(),
+            State::Idle => format!("You have version {}.", env!("CARGO_PKG_VERSION")),
+        };
+        row(ui, &pal, "Updates", &status, |ui| {
+            if pill(ui, &pal, if matches!(app.update, State::Idle | State::Checking(..)) { "Check now" } else { "Show" }, matches!(app.update, State::Available(_) | State::Ready(_))).clicked() {
+                app.act(Action::CheckForUpdate);
+            }
+        });
+        let mut v = app.s.auto_update;
+        if switch_row(ui, &pal, "Check for updates by itself", "When Rustify opens and every few hours. You decide when to install.", &mut v) {
+            app.s.auto_update = v;
+            app.dirty = true;
+        }
+        row(ui, &pal, "Something not working?", "Checks your internet, sound, Spotify, YouTube and lyrics, and repairs what it can.", |ui| {
+            if pill(ui, &pal, "Report", false).clicked() {
+                app.act(Action::Report);
+            }
+            ui.add_space(4.0);
+            if pill(ui, &pal, "Fix it", true).clicked() {
+                app.act(Action::FixIt);
+            }
+        });
+        if app.free_mode() {
+            row(ui, &pal, "Library backups", "A copy of your playlists and Liked Songs from each day they change.", |ui| {
+                if pill(ui, &pal, "Restore…", false).clicked() {
+                    app.act(Action::OpenModal(|| Modal::Backups { list: crate::backup::list(), sure: None }));
+                }
+            });
         }
         let size = app.cache_size.as_ref().and_then(|p| p.ready()).copied();
         let label = size.map(|b| format!("{:.1} MB of artwork stored on this PC", b as f64 / 1_048_576.0)).unwrap_or_else(|| "Measuring…".into());

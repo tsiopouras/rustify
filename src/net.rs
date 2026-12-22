@@ -51,6 +51,10 @@ pub enum HostKind {
     FreeMusic,
     /// ListenBrainz / Last.fm, only once you connect them.
     Scrobbling,
+    /// Lyrics translation, only once you pick a language.
+    Translation,
+    /// Rustify's own website: is there a new version?
+    Updates,
     AdOrTracker,
     Unknown,
 }
@@ -62,6 +66,8 @@ impl HostKind {
             HostKind::Artwork => "Artwork",
             HostKind::Lyrics => "Lyrics",
             HostKind::Scrobbling => "Scrobbling",
+            HostKind::Translation => "Translation",
+            HostKind::Updates => "Rustify updates",
             HostKind::FreeMusic => "Music services",
             HostKind::AdOrTracker => "Ads & tracking",
             HostKind::Unknown => "Other",
@@ -143,6 +149,8 @@ pub fn classify(host: &str) -> HostKind {
         "api.spotify.com" | "accounts.spotify.com" | "open.spotify.com" | "127.0.0.1" | "localhost" => HostKind::Spotify,
         "lrclib.net" => HostKind::Lyrics,
         "api.listenbrainz.org" | "ws.audioscrobbler.com" => HostKind::Scrobbling,
+        "api.mymemory.translated.net" | "api-free.deepl.com" | "api.deepl.com" => HostKind::Translation,
+        "getrustify.pages.dev" => HostKind::Updates,
         h if h == "audius.co"
             || h.ends_with(".audius.co")
             || h == "api.deezer.com"
@@ -258,7 +266,7 @@ impl Shield {
             HostKind::Artwork => Ok(()),
             HostKind::Lyrics if !*self.lyrics_enabled.read() => Err("lyrics are off"),
             HostKind::Lyrics => Ok(()),
-            HostKind::FreeMusic | HostKind::Scrobbling => Ok(()),
+            HostKind::FreeMusic | HostKind::Scrobbling | HostKind::Translation | HostKind::Updates => Ok(()),
             HostKind::Unknown if s.strict => Err("not needed by Rustify (strict mode)"),
             HostKind::Unknown => Ok(()),
         }
@@ -291,6 +299,34 @@ pub fn fetch_art(shield: &Shield, url: &str) -> Result<Vec<u8>, String> {
         && !bytes.is_empty() {
             return Ok(bytes);
         }
+    let keep = |bytes: &[u8]| {
+        if let Some(dir) = path.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        let tmp = path.with_extension("part");
+        if std::fs::write(&tmp, bytes).is_ok() {
+            let _ = std::fs::rename(&tmp, &path);
+        }
+    };
+    // YouTube: the song's real cover when it can be found, else the thumbnail cut square.
+    if url.starts_with("https://i.ytimg.com/") && !url.ends_with(THUMB) {
+        let (thumb, song) = url.split_once('#').unwrap_or((url, ""));
+        let small = thumb.contains("mqdefault");
+        let real = crate::free::real_cover(shield, song, small);
+        if let Ok(Some(cover)) = &real
+            && let Ok(bytes) = fetch_art(shield, cover)
+        {
+            keep(&bytes);
+            return Ok(bytes);
+        }
+        let bytes = square_thumb(&fetch_art(shield, &format!("{thumb}{THUMB}"))?);
+        // (No answer isn't "no cover": look again next time.)
+        if real.is_ok() {
+            keep(&bytes);
+        }
+        return Ok(bytes);
+    }
+    let url = url.trim_end_matches(THUMB);
     shield.check(url)?;
     let mut resp = agent()
         .get(url)
@@ -305,14 +341,25 @@ pub fn fetch_art(shield: &Shield, url: &str) -> Result<Vec<u8>, String> {
         .limit(12 * 1024 * 1024)
         .read_to_vec()
         .map_err(|e| e.to_string())?;
-    if let Some(dir) = path.parent() {
-        let _ = std::fs::create_dir_all(dir);
-    }
-    let tmp = path.with_extension("part");
-    if std::fs::write(&tmp, &bytes).is_ok() {
-        let _ = std::fs::rename(&tmp, &path);
-    }
+    keep(&bytes);
     Ok(bytes)
+}
+
+/// Marks a YouTube thumbnail wanted exactly as YouTube serves it.
+const THUMB: &str = "#thumb";
+
+/// The square middle of a video thumbnail, without the black bars YouTube adds to 4:3 ones.
+/// (On YouTube Music uploads that square is the album cover.)
+fn square_thumb(bytes: &[u8]) -> Vec<u8> {
+    let Ok(img) = image::load_from_memory(bytes) else { return bytes.to_vec() };
+    let (w, h) = (img.width(), img.height());
+    let side = if w * 3 == h * 4 { w * 9 / 16 } else { h }.min(w).min(h);
+    let cut = img.crop_imm((w - side) / 2, (h - side) / 2, side, side).to_rgb8();
+    let mut out = Vec::new();
+    match image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 90).encode_image(&cut) {
+        Ok(()) => out,
+        Err(_) => bytes.to_vec(),
+    }
 }
 
 /// Agent that never follows redirects by itself, so every hop can pass the Shield.
@@ -603,6 +650,18 @@ fn dist2(a: &[f32; 3], b: &[f32; 3]) -> f32 {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn thumbnails_become_square() {
+        // 480x360 with black bars above and below, as YouTube makes them.
+        let img = image::RgbImage::from_fn(480, 360, |_, y| if (45..315).contains(&y) { image::Rgb([200, 60, 60]) } else { image::Rgb([0, 0, 0]) });
+        let mut jpg = Vec::new();
+        image::codecs::jpeg::JpegEncoder::new(&mut jpg).encode_image(&img).unwrap();
+        let out = image::load_from_memory(&super::square_thumb(&jpg)).unwrap().to_rgb8();
+        assert_eq!(out.dimensions(), (270, 270));
+        assert!(out.get_pixel(3, 3).0[0] > 150 && out.get_pixel(266, 266).0[0] > 150, "bars left in");
+        assert_eq!(super::square_thumb(b"not a picture"), b"not a picture");
+    }
+
     use super::*;
 
     #[test]

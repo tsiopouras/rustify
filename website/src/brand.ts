@@ -1,5 +1,5 @@
 // Everything the page says about the app, in one place.
-export const VERSION = '1.2.6'
+export const VERSION = '1.3.0'
 export const EXE_SIZE = '18.8 MB'
 export const APK_SIZE = '7.4 MB'
 // Served by this site; copy the release builds to public/ before deploying (see README).

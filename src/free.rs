@@ -12,6 +12,7 @@ use crate::net::{agent, Shield};
 use crate::ytdlp;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 const APP_NAME: &str = "Rustify";
@@ -94,14 +95,24 @@ impl FreeTrack {
         if self.preview { 30_000.min(self.duration_ms.max(1)) } else { self.duration_ms }
     }
 
+    /// The cover's address. For YouTube songs it also names the song, so the artwork loader can
+    /// find the real album cover instead of the video's thumbnail.
+    pub fn cover(&self, small: bool) -> Option<String> {
+        let u = if small { self.image_small.as_ref().or(self.image.as_ref()) } else { self.image.as_ref() }?;
+        if self.source != Source::YouTube || !REAL_COVERS.load(Ordering::Relaxed) || self.artist.is_empty() {
+            return Some(u.clone());
+        }
+        Some(format!("{u}#{}|{}", urlencoding::encode(&self.artist), urlencoding::encode(&self.title)))
+    }
+
     /// As a Spotify-shaped track, so every list, card and player view can show it.
     pub fn to_track(&self) -> api::Track {
         let mut images = Vec::new();
-        if let Some(u) = &self.image {
-            images.push(api::Image { url: u.clone(), width: Some(640), height: Some(640) });
+        if let Some(u) = self.cover(false) {
+            images.push(api::Image { url: u, width: Some(640), height: Some(640) });
         }
-        if let Some(u) = &self.image_small {
-            images.push(api::Image { url: u.clone(), width: Some(64), height: Some(64) });
+        if let Some(u) = self.cover(true) {
+            images.push(api::Image { url: u, width: Some(64), height: Some(64) });
         }
         api::Track {
             id: self.id.clone(),
@@ -344,11 +355,111 @@ pub fn fetch_audio(shield: &Shield, t: &FreeTrack) -> Result<Media, String> {
     if offline.is_file() {
         return Ok(Media::File(offline));
     }
+    let played = played_path(t);
+    if let Ok(f) = std::fs::File::options().append(true).open(&played) {
+        // Used again: last in line to be cleared out.
+        let _ = f.set_modified(std::time::SystemTime::now());
+        return Ok(Media::File(played));
+    }
     let bytes = match t.source {
         Source::YouTube => ytdlp::audio(&t.id, DATA_SAVER.load(Ordering::Relaxed))?,
         _ => crate::net::fetch_media(shield, &stream_url(t)?)?,
     };
+    if keep_played(&played, &bytes, KEEP_PLAYED_MB.load(Ordering::Relaxed) * 1024 * 1024) {
+        return Ok(Media::File(played));
+    }
     Ok(Media::Mem(std::sync::Arc::new(bytes)))
+}
+
+// ---------------------------------------------------------------------------------------------
+// Songs already played are kept for a while: they start at once and work without internet.
+
+static KEEP_PLAYED_MB: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1024);
+static REAL_COVERS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+pub fn set_keep_played(mb: u64) {
+    KEEP_PLAYED_MB.store(mb, Ordering::Relaxed);
+    if mb == 0 {
+        std::thread::spawn(|| std::fs::remove_dir_all(played_dir()));
+    } else {
+        std::thread::spawn(move || make_room(&played_dir(), mb * 1024 * 1024));
+    }
+}
+
+pub fn set_real_covers(on: bool) {
+    REAL_COVERS.store(on, Ordering::Relaxed);
+}
+
+pub fn played_dir() -> std::path::PathBuf {
+    crate::config::cache_dir().join("played")
+}
+
+fn played_path(t: &FreeTrack) -> std::path::PathBuf {
+    played_dir().join(offline_path(t).file_name().unwrap_or_default())
+}
+
+/// Save a song that was just fetched; true when it's safely on disk.
+fn keep_played(to: &std::path::Path, bytes: &[u8], limit: u64) -> bool {
+    // (A song that would take up most of the space isn't worth clearing the rest out for.)
+    if bytes.len() as u64 > limit / 4 {
+        return false;
+    }
+    let Some(dir) = to.parent() else { return false };
+    let part = to.with_extension("part");
+    if std::fs::create_dir_all(dir).and_then(|_| std::fs::write(&part, bytes)).and_then(|_| std::fs::rename(&part, to)).is_err() {
+        let _ = std::fs::remove_file(&part);
+        return false;
+    }
+    make_room(dir, limit);
+    true
+}
+
+/// Delete the songs unused for longest until the folder is within `limit` bytes.
+fn make_room(dir: &std::path::Path, limit: u64) {
+    let mut files: Vec<_> = std::fs::read_dir(dir).into_iter().flatten().flatten().filter_map(|e| { let m = e.metadata().ok()?; Some((m.modified().ok()?, m.len(), e.path())) }).collect();
+    files.sort();
+    let mut used: u64 = files.iter().map(|f| f.1).sum();
+    // The newest one is what's about to play.
+    files.pop();
+    for (_, len, path) in files {
+        if used <= limit {
+            break;
+        }
+        if std::fs::remove_file(path).is_ok() {
+            used -= len;
+        }
+    }
+}
+
+/// The real album cover for a YouTube song, `song` being "artist|title" from [`FreeTrack::cover`].
+/// Ok(None): there's no confident match.
+pub fn real_cover(shield: &Shield, song: &str, small: bool) -> Result<Option<String>, String> {
+    static FOUND: parking_lot::Mutex<Option<HashMap<String, Option<String>>>> = parking_lot::Mutex::new(None);
+    let Some((artist, title)) = song.split_once('|') else { return Ok(None) };
+    let text = |s: &str| urlencoding::decode(s).map(|s| s.into_owned()).unwrap_or_default();
+    let (artist, title) = (text(artist), text(title));
+    let size = |u: &str| u.replace("/500x500-", if small { "/120x120-" } else { "/1000x1000-" });
+    if let Some(known) = FOUND.lock().get_or_insert_default().get(song) {
+        return Ok(known.as_deref().map(size));
+    }
+    let v = get_json(shield, &format!("{}/search", deezer_base()), &[("q", &format!("{artist} {}", strip_extras(&title))), ("limit", "5")])?;
+    let cover = v["data"].as_array().into_iter().flatten().find_map(|t| {
+        let ok = same_song(t["title"].as_str()?, t["artist"]["name"].as_str()?, strip_extras(&title), &artist);
+        ok.then(|| t["album"]["cover_big"].as_str().map(str::to_owned)).flatten().filter(|u| u.starts_with("https://"))
+    });
+    let mut found = FOUND.lock();
+    let found = found.get_or_insert_default();
+    if found.len() > 2000 {
+        found.clear();
+    }
+    found.insert(song.to_string(), cover.clone());
+    Ok(cover.as_deref().map(size))
+}
+
+/// "Song (feat. X) - Remastered" → "Song".
+fn strip_extras(t: &str) -> &str {
+    let cut = t.split(['(', '[']).next().unwrap_or(t).split(" - ").next().unwrap_or(t).trim();
+    if cut.is_empty() { t } else { cut }
 }
 
 /// The song's audio, checked that it really decodes. When a YouTube upload can't be played
@@ -357,8 +468,12 @@ pub fn fetch_audio(shield: &Shield, t: &FreeTrack) -> Result<Media, String> {
 pub fn fetch_playable(shield: &Shield, t: &FreeTrack) -> Result<(Media, Option<FreeTrack>), String> {
     let get = |t: &FreeTrack| {
         let media = fetch_audio(shield, t)?;
-        if t.source == Source::YouTube {
-            crate::local::decoder(&media)?;
+        if t.source == Source::YouTube || matches!(&media, Media::File(p) if *p == played_path(t)) {
+            if let Err(e) = crate::local::decoder(&media) {
+                // A damaged kept copy must not be offered again.
+                let _ = std::fs::remove_file(played_path(t));
+                return Err(e);
+            }
         }
         Ok::<_, String>(media)
     };
@@ -403,11 +518,15 @@ pub fn save_offline(shield: &Shield, t: &FreeTrack) -> Result<(), String> {
     if is_offline(t) {
         return Ok(());
     }
-    let (Media::Mem(bytes), _) = fetch_playable(shield, t)? else { return Ok(()) };
+    let (media, _) = fetch_playable(shield, t)?;
     std::fs::create_dir_all(offline_dir()).map_err(|e| e.to_string())?;
     let p = offline_path(t);
     let tmp = p.with_extension("part");
-    std::fs::write(&tmp, bytes.as_slice()).map_err(|e| e.to_string())?;
+    match media {
+        Media::Mem(bytes) => std::fs::write(&tmp, bytes.as_slice()),
+        Media::File(from) => std::fs::copy(from, &tmp).map(|_| ()),
+    }
+    .map_err(|e| e.to_string())?;
     std::fs::rename(tmp, p).map_err(|e| e.to_string())
 }
 
@@ -417,7 +536,11 @@ pub fn remove_offline(t: &FreeTrack) {
 
 /// Number of saved songs and their total size in bytes.
 pub fn offline_usage() -> (usize, u64) {
-    std::fs::read_dir(offline_dir())
+    usage(&offline_dir())
+}
+
+pub fn usage(dir: &std::path::Path) -> (usize, u64) {
+    std::fs::read_dir(dir)
         .map(|d| d.flatten().filter(|e| e.path().extension().is_some_and(|x| x == "audio")).fold((0, 0), |(n, b), e| (n + 1, b + e.metadata().map(|m| m.len()).unwrap_or(0))))
         .unwrap_or((0, 0))
 }
@@ -1134,8 +1257,8 @@ impl LocalPlaylist {
     pub fn uri(&self) -> String {
         format!("local:playlist:{}", self.id)
     }
-    pub fn image(&self) -> Option<&str> {
-        self.tracks.iter().find_map(|t| t.image.as_deref())
+    pub fn image(&self) -> Option<String> {
+        self.tracks.iter().find_map(|t| t.cover(false))
     }
 }
 
@@ -1147,11 +1270,21 @@ pub struct FreeLibrary {
 }
 
 impl FreeLibrary {
-    fn path() -> std::path::PathBuf {
+    pub fn path() -> std::path::PathBuf {
         config_dir().join("free_library.json")
     }
     pub fn load() -> Self {
-        let mut lib: Self = std::fs::read_to_string(Self::path()).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+        let path = Self::path();
+        let mut lib = match std::fs::read_to_string(&path) {
+            Ok(t) => serde_json::from_str(&t).unwrap_or_else(|e| {
+                // Damaged: set it aside and use the newest backup, rather than starting empty
+                // and saving over what's left.
+                crate::report::log(format!("The library file is damaged ({e}); using the newest backup."));
+                let _ = std::fs::rename(&path, path.with_extension("damaged.json"));
+                crate::backup::newest().unwrap_or_default()
+            }),
+            Err(_) => Self::default(),
+        };
         // Early builds saved 30-second previews; only full songs play now, so they'd only skew the counts.
         lib.liked.retain(|t| !t.preview);
         for p in &mut lib.playlists {
@@ -1161,6 +1294,7 @@ impl FreeLibrary {
     }
     pub fn save(&self) -> std::io::Result<()> {
         let path = Self::path();
+        crate::backup::keep_today(&path);
         let tmp = path.with_extension("json.tmp");
         std::fs::write(&tmp, serde_json::to_vec_pretty(self).unwrap_or_default())?;
         std::fs::rename(tmp, path)
@@ -1183,6 +1317,24 @@ impl FreeLibrary {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn played_songs_make_room() {
+        let d = std::env::temp_dir().join(format!("rustify-played-{}", std::process::id()));
+        let day = std::time::Duration::from_secs(86_400);
+        for (i, name) in ["old", "mid", "new"].iter().enumerate() {
+            assert!(super::keep_played(&d.join(name), &[0; 100], 1000));
+            let f = std::fs::File::options().append(true).open(d.join(name)).unwrap();
+            f.set_modified(std::time::SystemTime::now() - day * (3 - i as u32)).unwrap();
+        }
+        // One more goes over the limit: the song unused for longest goes, the new one stays.
+        assert!(super::keep_played(&d.join("newest"), &[0; 90], 360));
+        let left = |n: &str| d.join(n).exists();
+        assert!(!left("old") && left("mid") && left("new") && left("newest"));
+        // Too big to be worth it.
+        assert!(!super::keep_played(&d.join("huge"), &[0; 200], 360) && !left("huge"));
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
     use super::*;
 
     #[test]

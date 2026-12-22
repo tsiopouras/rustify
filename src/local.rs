@@ -10,6 +10,7 @@ use crate::net::Shield;
 use eframe::egui;
 use poll_promise::Promise;
 use rodio::Source;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -23,6 +24,23 @@ pub enum Repeat {
 /// The song's bytes, its volume-levelling gain, and the version that replaced it (when the
 /// original upload can't be played).
 type Loaded = Result<(free::Media, f32, Option<FreeTrack>), String>;
+
+/// What the player knows about a decoded song.
+struct Meta {
+    format: String,
+    total: Option<Duration>,
+    rate: u32,
+    channels: u16,
+    fade: Arc<crate::dsp::FadeOut>,
+}
+
+/// Gapless: the next song, already waiting behind the current one in the same player.
+struct LinedUp {
+    at: NextUp,
+    track: FreeTrack,
+    swap: Option<FreeTrack>,
+    meta: Meta,
+}
 
 /// What plays after the current song: the first "Add to queue" song, or a list position.
 #[derive(Clone, Copy)]
@@ -45,6 +63,10 @@ pub struct LocalPlayer {
     generation: u64,
     wants_play: bool,
     pub shuffle: bool,
+    /// Shuffle keeps an artist's songs apart and leaves recently heard songs for later.
+    pub smart_shuffle: bool,
+    /// Songs heard recently (URIs), for smart shuffle.
+    pub recent: std::collections::HashSet<String>,
     pub repeat: Repeat,
     pub volume: u32,
     /// What was actually decoded, e.g. "MP3 · 44.1 kHz · stereo".
@@ -64,10 +86,54 @@ pub struct LocalPlayer {
     fade: Arc<crate::dsp::FadeOut>,
     total: Option<Duration>,
     rate: u32,
-    /// The next song, fetched early: for a crossfade, or because YouTube songs take a while to arrive.
+    channels: u16,
+    lined_up: Option<LinedUp>,
+    /// How many of `list` the user chose; the rest were added to keep the music going.
+    own_songs: usize,
+    /// The list came to its end on its own.
+    ran_out: bool,
+    /// Set by the audio thread when the speakers or headphones went away.
+    output_lost: Arc<AtomicBool>,
+    /// Where to continue once the song is loaded (after the output was lost).
+    resume_at: Option<u64>,
+    /// The next song, fetched early: YouTube songs take a while to arrive.
     preload: Option<(NextUp, FreeTrack, Promise<Loaded>)>,
     /// The previous song while it fades out.
     fading: Option<(rodio::Player, std::time::Instant)>,
+}
+
+/// A decoded song in the effects chain.
+type Song = crate::dsp::Fx<rodio::Decoder<free::MediaReader>>;
+
+/// Smart shuffle: takes a shuffled order and moves songs just far enough that an artist doesn't
+/// play twice in a row (when there's anyone else left), with recently heard songs in the second half.
+fn spread(order: &[usize], first: &str, artist: impl Fn(usize) -> String, recent: impl Fn(usize) -> bool) -> Vec<usize> {
+    let (heard, fresh): (Vec<usize>, Vec<usize>) = order.iter().partition(|&&i| recent(i));
+    let mut left: std::collections::VecDeque<(usize, String)> = fresh.into_iter().chain(heard).map(|i| (i, artist(i))).collect();
+    // The commonest artist has to be spaced out from the start, or their songs pile up at the end.
+    let mut count: std::collections::HashMap<String, usize> = Default::default();
+    for (_, a) in &left {
+        *count.entry(a.clone()).or_default() += 1;
+    }
+    let mut last = first.to_string();
+    let mut out = Vec::with_capacity(left.len());
+    while !left.is_empty() {
+        let crowded = count.iter().max_by_key(|c| c.1).filter(|(a, n)| **a != last && **n * 2 > left.len()).map(|c| c.0.clone());
+        let at = match &crowded {
+            Some(a) => left.iter().position(|(_, x)| x == a),
+            None => left.iter().position(|(_, a)| *a != last),
+        };
+        let (i, a) = left.remove(at.unwrap_or(0)).unwrap();
+        if let Some(n) = count.get_mut(&a) {
+            *n -= 1;
+            if *n == 0 {
+                count.remove(&a);
+            }
+        }
+        out.push(i);
+        last = a;
+    }
+    out
 }
 
 /// Slider percent → amplitude. Squared through the middle (a linear slider is too loud low down),
@@ -100,6 +166,8 @@ impl LocalPlayer {
             generation: 0,
             wants_play: false,
             shuffle: false,
+            smart_shuffle: true,
+            recent: Default::default(),
             repeat: Repeat::Off,
             volume,
             format: None,
@@ -113,6 +181,12 @@ impl LocalPlayer {
             fade: crate::dsp::FadeOut::new(),
             total: None,
             rate: 44_100,
+            channels: 2,
+            lined_up: None,
+            own_songs: 0,
+            ran_out: false,
+            output_lost: Default::default(),
+            resume_at: None,
             preload: None,
             fading: None,
         }
@@ -128,31 +202,50 @@ impl LocalPlayer {
     }
 
     /// Decode a song and wrap it in the effects chain; describes the format for the audio card.
-    fn prepare(&mut self, media: free::Media, gain: f32, fade_in: Duration) -> Result<crate::dsp::Fx<rodio::Decoder<free::MediaReader>>, String> {
+    fn prepare(&self, track: &mut FreeTrack, media: free::Media, gain: f32, fade_in: Duration) -> Result<(Song, Meta), String> {
         let dec = decoder(&media)?;
         let ch = dec.channels().get();
-        self.rate = dec.sample_rate().get();
-        self.total = dec.total_duration();
+        let rate = dec.sample_rate().get();
+        let mut total = dec.total_duration();
         // YouTube lists whole seconds, or nothing: use the real length (lyrics are matched by it).
-        if let (Some(t), Some(d)) = (self.current.as_mut().filter(|t| t.source == free::Source::YouTube), self.total) {
+        if let Some(d) = total.filter(|_| track.source == free::Source::YouTube) {
             // (A video file's reported length can be nonsense: only believe one close to YouTube's.)
             let real = d.as_millis() as u64;
-            if t.duration_ms == 0 || real.abs_diff(t.duration_ms) < 3000 {
-                t.duration_ms = real;
+            if track.duration_ms == 0 || real.abs_diff(track.duration_ms) < 3000 {
+                track.duration_ms = real;
             } else {
-                self.total = None;
+                total = None;
             }
         }
-        let khz = self.rate as f32 / 1000.0;
-        let (codec, lossless) = match self.current.as_ref() {
-            Some(t) if t.source == free::Source::Local => (crate::localfiles::codec(&t.id), crate::localfiles::is_lossless(&t.id)),
-            Some(t) if t.source == free::Source::YouTube => ("AAC".into(), false),
+        let khz = rate as f32 / 1000.0;
+        let (codec, lossless) = match track.source {
+            free::Source::Local => (crate::localfiles::codec(&track.id), crate::localfiles::is_lossless(&track.id)),
+            free::Source::YouTube => ("AAC".into(), false),
             _ => ("MP3".into(), false),
         };
         let tail = if lossless { " · lossless" } else { "" };
-        self.format = Some(format!("{codec} · {khz:.1} kHz · {}{tail}", if ch >= 2 { "stereo" } else { "mono" }));
-        self.fade = crate::dsp::FadeOut::new();
-        Ok(crate::dsp::Fx::new(dec, self.fx.clone(), gain, fade_in, self.fade.clone()))
+        let format = format!("{codec} · {khz:.1} kHz · {}{tail}", if ch >= 2 { "stereo" } else { "mono" });
+        let fade = crate::dsp::FadeOut::new();
+        let song = crate::dsp::Fx::new(dec, self.fx.clone(), gain, fade_in, fade.clone());
+        Ok((song, Meta { format, total, rate, channels: ch, fade }))
+    }
+
+    /// `track` is the song playing now.
+    fn now_playing(&mut self, track: FreeTrack, m: Meta) {
+        self.current = Some(track);
+        self.format = Some(m.format);
+        (self.total, self.rate, self.channels, self.fade) = (m.total, m.rate, m.channels, m.fade);
+    }
+
+    fn advance_to(&mut self, at: NextUp) {
+        match at {
+            NextUp::Queued => {
+                if !self.up_next.is_empty() {
+                    self.up_next.remove(0);
+                }
+            }
+            NextUp::At(i) => self.pos = Some(i),
+        }
     }
 
     /// Another upload took a song's place: use it from now on.
@@ -182,7 +275,19 @@ impl LocalPlayer {
         if self.player.is_some() {
             return true;
         }
-        match rodio::DeviceSinkBuilder::open_default_sink() {
+        let lost = self.output_lost.clone();
+        lost.store(false, Ordering::Relaxed);
+        let watched = rodio::DeviceSinkBuilder::from_default_device().and_then(|b| {
+            b.with_error_callback(move |e| {
+                use rodio::cpal::ErrorKind;
+                if matches!(e.kind(), ErrorKind::DeviceNotAvailable | ErrorKind::StreamInvalidated) {
+                    lost.store(true, Ordering::Relaxed);
+                }
+                crate::report::log(format!("Sound output: {e}"));
+            })
+            .open_stream()
+        });
+        match watched.or_else(|_| rodio::DeviceSinkBuilder::open_default_sink()) {
             Ok(mut sink) => {
                 sink.log_on_drop(false);
                 let player = rodio::Player::connect_new(sink.mixer());
@@ -207,7 +312,57 @@ impl LocalPlayer {
         self.loading = None;
         self.current = None;
         self.preload = None;
+        self.lined_up = None;
         self.fading = None;
+    }
+
+    /// Open the sound output again (it was unplugged or changed) and carry on where the song was.
+    pub fn reopen_output(&mut self, ctx: &egui::Context, shield: &Arc<Shield>) {
+        let (at, playing) = (self.progress_ms(), self.wants_play);
+        self.player = None;
+        self.sink = None;
+        self.lined_up = None;
+        self.fading = None;
+        if let Some(t) = self.current.clone() {
+            self.start(ctx, shield, t);
+            self.resume_at = Some(at);
+            self.wants_play = playing && self.player.is_some();
+        }
+    }
+
+    /// The song playing now came from the list itself, not from what was added to keep going.
+    pub fn from_context(&self) -> bool {
+        self.pos.and_then(|p| self.order.get(p)).is_none_or(|i| *i < self.own_songs)
+    }
+
+    pub fn has(&self, uri: &str) -> bool {
+        self.list.iter().any(|t| t.uri() == uri)
+    }
+
+    /// Songs left to play after this one.
+    pub fn remaining(&self) -> usize {
+        self.up_next.len() + self.pos.map_or(0, |p| self.order.len().saturating_sub(p + 1))
+    }
+
+    /// The last `n` songs up to and including this one.
+    pub fn just_played(&self, n: usize) -> Vec<String> {
+        let end = self.pos.map_or(0, |p| p + 1).min(self.order.len());
+        self.order[end.saturating_sub(n)..end].iter().map(|i| self.list[*i].uri()).collect()
+    }
+
+    /// (title, artist) of every song in the list, lower case.
+    pub fn titles(&self) -> impl Iterator<Item = (String, String)> + '_ {
+        self.list.iter().map(|t| (t.title.to_lowercase(), t.artist.to_lowercase()))
+    }
+
+    /// Add songs to the end of what's playing. True when the last song had already run out.
+    pub fn extend(&mut self, tracks: Vec<FreeTrack>) -> bool {
+        let added = !tracks.is_empty();
+        for t in tracks {
+            self.order.push(self.list.len());
+            self.list.push(t);
+        }
+        added && self.ran_out
     }
 
     pub fn current(&self) -> Option<&FreeTrack> {
@@ -233,6 +388,10 @@ impl LocalPlayer {
                 let r = u32::from_le_bytes(bytes[i * 4..i * 4 + 4].try_into().unwrap_or([0; 4])) as usize % (i + 1);
                 self.order.swap(i, r);
             }
+            if self.smart_shuffle {
+                let first = self.list[start].artist.to_lowercase();
+                self.order = spread(&self.order, &first, |i| self.list[i].artist.to_lowercase(), |i| self.recent.contains(&self.list[i].uri()));
+            }
             self.order.insert(0, start);
             self.pos = Some(0);
         } else {
@@ -245,6 +404,7 @@ impl LocalPlayer {
             return;
         }
         let start = start.min(list.len() - 1);
+        self.own_songs = list.len();
         self.list = list;
         self.skipped = 0;
         self.context = context;
@@ -265,6 +425,9 @@ impl LocalPlayer {
         ctx.request_repaint();
         // A manual change ends any crossfade in progress.
         self.fading = None;
+        self.lined_up = None;
+        self.ran_out = false;
+        self.resume_at = None;
         self.generation += 1;
         self.format = None;
         self.current = Some(t.clone());
@@ -298,6 +461,7 @@ impl LocalPlayer {
                 pl.pause();
             }
             self.wants_play = false;
+            self.ran_out = auto;
             return;
         }
         let t = self.list[self.order[self.pos.unwrap_or(0)]].clone();
@@ -369,6 +533,9 @@ impl LocalPlayer {
     /// Call every frame. Returns true when the current song changed.
     pub fn tick(&mut self, ctx: &egui::Context, shield: &Arc<Shield>) -> bool {
         let mut changed = false;
+        if self.output_lost.swap(false, Ordering::Relaxed) {
+            self.reopen_output(ctx, shield);
+        }
         if let Some((job, p)) = &self.loading {
             if let Some(result) = p.ready() {
                 let job = *job;
@@ -378,7 +545,10 @@ impl LocalPlayer {
                     changed = true;
                     let result = result.and_then(|(bytes, gain, swap)| {
                         self.swap(swap);
-                        self.prepare(bytes, gain, Duration::ZERO)
+                        let mut t = self.current.clone().ok_or("Stopped.")?;
+                        let (dec, meta) = self.prepare(&mut t, bytes, gain, Duration::ZERO)?;
+                        self.now_playing(t, meta);
+                        Ok(dec)
                     });
                     match result {
                         Ok(dec) => {
@@ -390,6 +560,9 @@ impl LocalPlayer {
                                     pl.play();
                                 } else {
                                     pl.pause();
+                                }
+                                if let Some(at) = self.resume_at.take().filter(|at| *at > 1000) {
+                                    let _ = pl.try_seek(Duration::from_millis(at));
                                 }
                             }
                         }
@@ -435,6 +608,24 @@ impl LocalPlayer {
         }
         // Shuffle, repeat or the queue may have changed what's next since it was fetched.
         let next = self.peek_next();
+        if let Some(l) = self.lined_up.take() {
+            if self.player.as_ref().is_some_and(|p| p.len() < 2) {
+                // The last song ran out and this one followed without a gap.
+                self.advance_to(l.at);
+                self.current = Some(l.track.clone());
+                self.swap(l.swap);
+                let track = self.current.clone().unwrap_or(l.track);
+                self.now_playing(track, l.meta);
+                return true;
+            }
+            // Still what's next? (Else it ends as soon as it starts, and the right song plays.)
+            if next.as_ref().is_some_and(|(_, t)| t.uri() == l.track.uri()) {
+                self.lined_up = Some(LinedUp { at: next.unwrap().0, ..l });
+                ctx.request_repaint_after(Duration::from_millis(250));
+                return false;
+            }
+            l.meta.fade.start.store(0, Ordering::Relaxed);
+        }
         match (&mut self.preload, &next) {
             (Some((nx, t, _)), Some((n, want))) if t.uri() == want.uri() => *nx = *n,
             (p, _) => *p = None,
@@ -445,13 +636,33 @@ impl LocalPlayer {
         let left = total.saturating_sub(pos);
         if self.preload.is_none()
             && let Some((nx, t)) = next
-            && (t.source == free::Source::YouTube && pos > 8_000 || self.crossfade > 0 && total >= cf * 3 && left <= cf + 8_000)
+            && (t.source == free::Source::YouTube && pos > 8_000 || left <= cf + 25_000)
         {
             let p = Self::fetch(shield, ctx, t.clone(), self.level);
             self.preload = Some((nx, t, p));
         }
         if self.crossfade == 0 || total < cf * 3 || pos > total {
-            return false; // off, or too short to crossfade
+            // No crossfade: line the next song up right behind this one, so nothing is silent in
+            // between. (Only when both have the same shape; else it starts a moment later.)
+            if left > 12_000 || self.player.as_ref().is_none_or(|p| p.len() != 1) {
+                return false;
+            }
+            if let Some((at, mut track, p)) = self.preload.take() {
+                match p.ready() {
+                    Some(Ok((media, gain, swap))) => match self.prepare(&mut track, media.clone(), *gain, Duration::ZERO) {
+                        Ok((song, meta)) if meta.rate == self.rate && meta.channels == self.channels => {
+                            let swap = swap.clone();
+                            if let Some(pl) = &self.player {
+                                pl.append(song);
+                            }
+                            self.lined_up = Some(LinedUp { at, track, swap, meta });
+                        }
+                        _ => self.preload = Some((at, track, p)),
+                    },
+                    _ => self.preload = Some((at, track, p)),
+                }
+            }
+            return false;
         }
         if left > cf {
             ctx.request_repaint_after(Duration::from_millis(250));
@@ -465,23 +676,18 @@ impl LocalPlayer {
         };
         let Some(sink) = &self.sink else { return false };
         // Fade the current song out from here…
-        self.fade.start.store((pos as f64 / 1000.0 * self.rate as f64) as u64, std::sync::atomic::Ordering::Relaxed);
-        self.fade.len.store((self.crossfade as u64) * self.rate as u64, std::sync::atomic::Ordering::Relaxed);
+        self.fade.start.store((pos as f64 / 1000.0 * self.rate as f64) as u64, Ordering::Relaxed);
+        self.fade.len.store((self.crossfade as u64) * self.rate as u64, Ordering::Relaxed);
         let old = self.player.take();
         let next = rodio::Player::connect_new(sink.mixer());
-        match nx {
-            NextUp::Queued => {
-                if !self.up_next.is_empty() {
-                    self.up_next.remove(0);
-                }
-            }
-            NextUp::At(i) => self.pos = Some(i),
-        }
-        self.current = Some(t);
+        self.advance_to(nx);
+        self.current = Some(t.clone());
         self.swap(swap);
+        let mut t = self.current.clone().unwrap_or(t);
         // …while the next one fades in on its own player.
-        match self.prepare(bytes, gain, Duration::from_secs(self.crossfade as u64)) {
-            Ok(src) => {
+        match self.prepare(&mut t, bytes, gain, Duration::from_secs(self.crossfade as u64)) {
+            Ok((src, meta)) => {
+                self.now_playing(t, meta);
                 next.append(src);
                 next.play();
                 self.player = Some(next);
@@ -516,7 +722,7 @@ impl LocalPlayer {
             }
             .into(),
             shuffle_state: self.shuffle,
-            context: self.context.as_ref().map(|c| crate::api::Context { uri: c.clone(), kind: "playlist".into() }),
+            context: self.context.as_ref().filter(|_| self.from_context()).map(|c| crate::api::Context { uri: c.clone(), kind: "playlist".into() }),
             progress_ms: Some(self.progress_ms()),
             is_playing: self.is_playing() && self.loading.is_none(),
             item: Some(t.to_track()),
@@ -538,6 +744,41 @@ impl LocalPlayer {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn smart_shuffle_spreads() {
+        let artists = ["a", "a", "a", "a", "b", "b", "c", "a", "d"];
+        let order: Vec<usize> = (0..9).collect();
+        let s = super::spread(&order, "b", |i| artists[i].into(), |_| false);
+        let mut all = s.clone();
+        all.sort();
+        assert_eq!(all, order);
+        assert!(s.windows(2).all(|w| artists[w[0]] != artists[w[1]]), "{s:?}");
+        // One artist only: every song still plays once.
+        assert_eq!(super::spread(&order, "x", |_| "x".into(), |_| false).len(), 9);
+        // Heard recently: after the fresh ones (different artists, so nothing else moves).
+        let s = super::spread(&order, "", |i| i.to_string(), |i| i < 3);
+        assert_eq!(s, [3, 4, 5, 6, 7, 8, 0, 1, 2]);
+    }
+
+    /// What gapless relies on: a song lined up behind another follows without one silent sample,
+    /// and the player says when it did and starts counting its time from zero.
+    #[test]
+    fn songs_follow_without_a_gap() {
+        use rodio::buffer::SamplesBuffer;
+        use std::num::NonZero;
+        let tone = |v: f32| SamplesBuffer::new(NonZero::new(2).unwrap(), NonZero::new(8000).unwrap(), vec![v; 16_000]);
+        let fx = std::sync::Arc::new(crate::dsp::Shared::default());
+        let song = |v| crate::dsp::Fx::new(tone(v), fx.clone(), 1.0, std::time::Duration::ZERO, crate::dsp::FadeOut::new());
+        let (player, mut out) = rodio::Player::new();
+        player.append(song(0.5));
+        player.append(song(0.25));
+        assert_eq!(player.len(), 2);
+        let heard: Vec<f32> = (0..31_000).map(|_| out.next().unwrap()).skip_while(|s| *s == 0.0).collect();
+        assert!(heard.len() > 28_000 && heard.iter().all(|s| *s > 0.2), "silence between the songs");
+        assert_eq!(player.len(), 1);
+        assert!(player.get_pos().as_millis() < 1000, "{:?}", player.get_pos());
+    }
+
     #[test]
     fn volume_curve() {
         use super::gain;

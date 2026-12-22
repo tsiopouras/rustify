@@ -585,6 +585,13 @@ pub fn lyrics_view(app: &mut App, ui: &mut Ui, big: bool) {
                             shapes.push(egui::Shape::from(egui::epaint::RectShape::filled(r.rect.expand2(Vec2::new(12.0, 6.0)), 10, with_alpha(base, 0.07))));
                         }
                         ui.painter().set(fx, egui::Shape::Vec(shapes));
+                        // How it's read, and what it means.
+                        let (read, meant) = app.lyric_extras(&track.uri, i);
+                        let mut whole = r.rect;
+                        for (text, k) in [(read, 0.72), (meant, 0.6)].into_iter().filter(|(t, _)| !t.is_empty()) {
+                            let small = RichText::new(text).font(theme::semibold((fs * 0.5).max(12.0))).color(with_alpha(base, a * k));
+                            whole = whole.union(ui.add(egui::Label::new(small).wrap()).rect);
+                        }
                         let r = r.on_hover_text("Click to play from here · drag to select · Ctrl+C to copy");
                         if r.clicked() {
                             app.act(Action::SeekTo(line.ms));
@@ -592,6 +599,10 @@ pub fn lyrics_view(app: &mut App, ui: &mut Ui, big: bool) {
                         r.context_menu(|ui| {
                             if menu_item(ui, icon::COPY, "Copy line").clicked() {
                                 app.act(Action::CopyText(line.text.clone(), "Line copied".into()));
+                                ui.close();
+                            }
+                            if !cfg!(target_os = "android") && menu_item(ui, icon::IMAGE, "Make a lyric card").clicked() {
+                                app.modal = Some(card_from(&lyrics, i));
                                 ui.close();
                             }
                             if menu_item(ui, icon::COPY, "Copy all lyrics").clicked() {
@@ -604,7 +615,7 @@ pub fn lyrics_view(app: &mut App, ui: &mut Ui, big: bool) {
                             }
                         });
                         if Some(i) == cur {
-                            follow_at(r.rect);
+                            follow_at(whole);
                         }
                         ui.add_space(gap);
                     }
@@ -629,11 +640,18 @@ pub fn lyrics_view(app: &mut App, ui: &mut Ui, big: bool) {
             egui::ScrollArea::vertical().id_salt(("plain_lyrics", big)).auto_shrink([false, false]).show(ui, |ui| {
                 ui.with_layout(Layout::top_down(align), |ui| {
                     ui.add_space(24.0);
-                    ui.add(
-                        egui::Label::new(RichText::new(text).font(theme::bold(fs * 0.78)).color(with_alpha(base, 0.85)).line_height(Some(fs * 1.25)))
-                            .wrap()
-                            .selectable(true),
-                    );
+                    let mut job = egui::text::LayoutJob::default();
+                    job.wrap.max_width = ui.available_width();
+                    let big_line = egui::TextFormat { font_id: theme::bold(fs * 0.78), color: with_alpha(base, 0.85), line_height: Some(fs * 1.25), ..Default::default() };
+                    let small_line = egui::TextFormat { font_id: theme::semibold((fs * 0.45).max(12.0)), color: with_alpha(base, 0.6), line_height: Some((fs * 0.7).max(18.0)), ..Default::default() };
+                    for (i, l) in text.lines().enumerate() {
+                        job.append(&format!("{}{l}", if i > 0 { "\n" } else { "" }), 0.0, big_line.clone());
+                        let (read, meant) = app.lyric_extras(&track.uri, i);
+                        for t in [read, meant].iter().filter(|t| !t.is_empty()) {
+                            job.append(&format!("\n{t}"), 0.0, small_line.clone());
+                        }
+                    }
+                    ui.add(egui::Label::new(job).wrap().selectable(true));
                     ui.add_space(30.0);
                     source_note(ui, &pal);
                 });
@@ -919,6 +937,23 @@ fn toolbar(app: &mut App, ui: &mut Ui, lyrics: &Lyrics, synced: bool, big: bool)
             if icon_button(ui, &pal, icon::COPY, 15.0, false, "Copy all lyrics").clicked() {
                 app.act(Action::CopyText(lyrics.full_text(), "Lyrics copied".into()));
             }
+            if !cfg!(target_os = "android") && icon_button(ui, &pal, icon::IMAGE, 15.0, false, "Make a lyric card").clicked() {
+                let at = match lyrics {
+                    Lyrics::Synced(l) => current_line(l, lyric_pos(app)).unwrap_or(0),
+                    _ => 0,
+                };
+                app.modal = Some(card_from(lyrics, at));
+            }
+            let problem = app.translation.as_ref().filter(|_| !app.s.translate_to.is_empty()).and_then(|(_, p)| p.ready()).and_then(|r| r.as_ref().err()).cloned();
+            let tip = match &problem {
+                Some(e) => e.as_str(),
+                None if app.s.translate_to.is_empty() => "Translate",
+                None => "Translation (on)",
+            };
+            let glyph = if problem.is_some() { icon::WARNING_CIRCLE } else { icon::TRANSLATE };
+            if icon_button(ui, &pal, glyph, 15.0, !app.s.translate_to.is_empty(), tip).clicked() {
+                app.modal = Some(Modal::Translate);
+            }
             if synced {
                 if icon_button(ui, &pal, icon::PLUS, 14.0, false, "Lyrics later (+0.25 s)").clicked() {
                     app.s.lyrics_offset_ms += 250;
@@ -941,6 +976,15 @@ fn toolbar(app: &mut App, ui: &mut Ui, lyrics: &Lyrics, synced: bool, big: bool)
             }
         });
     });
+}
+
+/// The lyric card dialog, starting at line `i` (empty lines left out).
+fn card_from(lyrics: &Lyrics, i: usize) -> Modal {
+    let lines = lyrics.lines();
+    let first = lines.iter().take(i).filter(|l| !l.trim().is_empty()).count();
+    let all: Vec<String> = lines.into_iter().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect();
+    let first = first.min(all.len().saturating_sub(1));
+    Modal::Card { all, first, count: 2, square: false, drawn: None }
 }
 
 fn source_note(ui: &mut Ui, pal: &theme::Palette) {
@@ -1164,8 +1208,11 @@ pub fn overlay(app: &mut App, ui: &mut Ui) {
     if t <= 0.0 {
         return;
     }
+    // The cover flies between its two places, unless there's nothing to fly from.
+    let flying = t < 1.0 && app.player.item().is_some() && ctx.data(|d| d.get_temp::<Rect>(cover_spot(false))).is_some();
+    ctx.data_mut(|d| d.insert_temp(Id::unique("cover_flying"), flying));
     if t < 1.0 {
-        app.wants_anim = true;
+        app.wants_fast = true;
     }
     let mut screen = ctx.content_rect();
     // A phone's status and navigation bars.
@@ -1177,8 +1224,10 @@ pub fn overlay(app: &mut App, ui: &mut Ui) {
     }
     let ease = 1.0 - (1.0 - t).powi(3);
     let offset = (1.0 - ease) * screen.height() * 0.08;
+    // Over the panels (the floating side panel too), but under dialogs and menus.
+    ctx.move_to_top(egui::LayerId::new(egui::Order::Middle, Id::unique("overlay")));
     egui::Area::new(Id::unique("overlay"))
-        .order(egui::Order::Foreground)
+        .order(egui::Order::Middle)
         .fixed_pos(screen.min + Vec2::new(0.0, offset))
         .interactable(true)
         .show(&ctx, |ui| {
@@ -1189,7 +1238,34 @@ pub fn overlay(app: &mut App, ui: &mut Ui) {
             let _ = ui.interact(rect, Id::unique("overlay_bg"), Sense::click());
             backdrop(app, ui, rect);
             full_screen(app, ui, rect);
+            if flying {
+                fly_cover(app, ui, ease, offset);
+            }
         });
+}
+
+/// Where the small cover (in the player bar) and the big one (full screen) are.
+pub fn cover_spot(big: bool) -> Id {
+    Id::unique(("cover_spot", big))
+}
+
+/// While full screen opens or closes, the cover travels between the bar and its big place.
+fn fly_cover(app: &mut App, ui: &mut Ui, k: f32, offset: f32) {
+    let ctx = ui.ctx().clone();
+    let (Some(from), Some((to, radius))) = (ctx.data(|d| d.get_temp::<Rect>(cover_spot(false))), ctx.data(|d| d.get_temp::<(Rect, u8)>(cover_spot(true)))) else { return };
+    let Some(t) = app.player.item().cloned() else { return };
+    let to = to.translate(Vec2::new(0.0, -offset));
+    let r = Rect::from_center_size(from.center().lerp(to.center(), k), from.size() + (to.size() - from.size()) * k);
+    let radius = egui::lerp(6.0..=radius as f32, k) as u8;
+    ui.set_opacity(1.0);
+    // The small picture is already loaded; the sharp one goes over it once it is too.
+    paint_art(app, ui, r, t.image(64), radius, icon::MUSIC_NOTES);
+    if let Some(u) = t.image(640) {
+        let img = egui::Image::new(u).corner_radius(radius).show_loading_spinner(false);
+        if matches!(img.load_for_size(&ctx, r.size()), Ok(egui::load::TexturePoll::Ready { .. })) {
+            img.paint_at(ui, r);
+        }
+    }
 }
 
 fn full_screen(app: &mut App, ui: &mut Ui, rect: Rect) {
@@ -1267,7 +1343,10 @@ fn phone_full_screen(app: &mut App, ui: &mut Ui, body: Rect, track: Option<&Trac
     };
     let pad = 20.0;
     let head = Rect::from_min_size(body.min + Vec2::new(pad, 0.0), Vec2::new(body.width() - 2.0 * pad, 60.0));
-    paint_art(app, ui, Rect::from_min_size(head.min, Vec2::splat(56.0)), t.image(300), 8, icon::MUSIC_NOTES);
+    let art_rect = Rect::from_min_size(head.min, Vec2::splat(56.0));
+    if !big_cover_flying(ui, art_rect, 8) {
+        paint_art(app, ui, art_rect, t.image(300), 8, icon::MUSIC_NOTES);
+    }
     let mut h = ui.new_child(UiBuilder::new().max_rect(Rect::from_min_max(head.min + Vec2::new(70.0, 6.0), head.max)).layout(Layout::top_down(Align::Min)));
     h.add(egui::Label::new(RichText::new(&t.name).font(theme::bold(18.0)).color(Color32::WHITE)).truncate());
     h.add(egui::Label::new(RichText::new(t.artist_line()).font(theme::medium(14.0)).color(with_alpha(Color32::WHITE, 0.7))).truncate());
@@ -1277,6 +1356,14 @@ fn phone_full_screen(app: &mut App, ui: &mut Ui, body: Rect, track: Option<&Trac
     let mut r = ui.new_child(UiBuilder::new().max_rect(mid).layout(Layout::top_down(Align::Min)));
     r.set_clip_rect(mid.expand2(Vec2::new(pad, 0.0)));
     lyrics_view(app, &mut r, true);
+}
+
+/// Notes where the big cover goes; true while it's still on its way.
+fn big_cover_flying(ui: &Ui, rect: Rect, radius: u8) -> bool {
+    ui.ctx().data_mut(|d| {
+        d.insert_temp(cover_spot(true), (rect, radius));
+        d.get_temp::<bool>(Id::unique("cover_flying")).unwrap_or(false)
+    })
 }
 
 /// Cover, progress, title, artists and transport, stacked and vertically centred.
@@ -1292,12 +1379,15 @@ fn player_column(app: &mut App, ui: &mut Ui, col: Rect, track: Option<&Track>) {
     let block_h = art + 210.0;
     let top = col.top() + ((col.height() - block_h) / 2.0).max(0.0);
     let art_rect = Rect::from_min_size(Pos2::new(col.center().x - art / 2.0, top), Vec2::splat(art));
-    // Soft shadow under the cover, then the cover.
-    for k in 0..6 {
-        let f = k as f32;
-        ui.painter().rect_filled(art_rect.translate(Vec2::new(0.0, 14.0 + f * 2.0)).expand(f * 3.0), 18, Color32::from_black_alpha(14));
+    // Soft shadow under the cover, then the cover (while it's still flying here, only its place).
+    let radius = app.s.art_corners.radius(art) + 4;
+    if !big_cover_flying(ui, art_rect, radius) {
+        for k in 0..6 {
+            let f = k as f32;
+            ui.painter().rect_filled(art_rect.translate(Vec2::new(0.0, 14.0 + f * 2.0)).expand(f * 3.0), 18, Color32::from_black_alpha(14));
+        }
+        paint_art(app, ui, art_rect, t.image(640), radius, icon::MUSIC_NOTES);
     }
-    paint_art(app, ui, art_rect, t.image(640), app.s.art_corners.radius(art) + 4, icon::MUSIC_NOTES);
 
     track_controls(app, ui, Rect::from_min_max(Pos2::new(art_rect.left(), art_rect.bottom() + 22.0), Pos2::new(art_rect.right(), col.bottom())), t, true);
 }

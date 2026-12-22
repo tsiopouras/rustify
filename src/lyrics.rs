@@ -57,6 +57,15 @@ pub enum Lyrics {
 }
 
 impl Lyrics {
+    /// One string per line, as they're drawn.
+    pub fn lines(&self) -> Vec<String> {
+        match self {
+            Lyrics::Synced(lines) => lines.iter().map(|l| l.text.clone()).collect(),
+            Lyrics::Plain(t) => t.lines().map(str::to_owned).collect(),
+            _ => Vec::new(),
+        }
+    }
+
     pub fn full_text(&self) -> String {
         match self {
             Lyrics::Synced(lines) => lines
@@ -247,7 +256,14 @@ fn to_lyrics(rec: LrcRecord) -> Lyrics {
     Lyrics::NotFound
 }
 
+const BUSY: &str = "The lyrics service isn't answering right now.";
+
+/// LRCLIB is sometimes slow to wake: a request that gets no answer is tried once more.
 fn lrclib_get(shield: &Shield, path: &str, query: &[(&str, &str)]) -> Result<Option<String>, String> {
+    lrclib_try(shield, path, query).or_else(|e| if e == BUSY { lrclib_try(shield, path, query) } else { Err(e) })
+}
+
+fn lrclib_try(shield: &Shield, path: &str, query: &[(&str, &str)]) -> Result<Option<String>, String> {
     let base = crate::api::dev_override("RUSTIFY_LYRICS_BASE").unwrap_or_else(|| "https://lrclib.net".into());
     let url = format!("{base}{path}");
     shield.check(&url)?;
@@ -260,9 +276,9 @@ fn lrclib_get(shield: &Shield, path: &str, query: &[(&str, &str)]) -> Result<Opt
     for (k, v) in query {
         req = req.query(*k, *v);
     }
-    let mut resp = req.call().map_err(|_| "Couldn't reach the lyrics service.".to_string())?;
+    let mut resp = req.call().map_err(|_| BUSY.to_string())?;
     match resp.status().as_u16() {
-        200 => Ok(Some(resp.body_mut().read_to_string().map_err(|e| e.to_string())?)),
+        200 => Ok(Some(resp.body_mut().read_to_string().map_err(|_| BUSY.to_string())?)),
         404 => Ok(None),
         s => Err(format!("Lyrics service error (HTTP {s}).")),
     }

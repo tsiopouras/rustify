@@ -13,7 +13,7 @@ const TOUR = [
   { key: 'smart', focus: '45% 50%', title: 'Smart playlists', text: 'Start from a template like "On repeat" or "Forgotten favourites", or set your own rules. The playlist fills itself and keeps up as you listen.' },
   { key: 'rewind', focus: '50% 50%', title: 'Rustify Rewind', text: 'Your year as a story: minutes, top genres, artists, songs and more. Out the same day as Wrapped, counting everything you played.' },
   { key: 'sound', focus: '38% 35%', title: 'Studio sound', text: 'A 10-band equalizer with presets, volume levelling, crossfade, karaoke and a live visualizer for everything Rustify plays itself.' },
-  { key: 'themes', focus: '38% 40%', title: 'Make it yours', text: 'Six dark themes and eight accent colours. Pick one and the whole app recolours instantly.' },
+  { key: 'themes', focus: '38% 40%', title: 'Make it yours', text: 'Six dark themes, eight accents, and your own: pick every colour and share it as a code. Or let the whole app follow the album cover.' },
   { key: 'stats', focus: '42% 35%', title: 'Stats any time', text: 'Minutes, plays, top songs and top artists for the last week, month, year or all time, kept only on your PC.' },
 ]
 

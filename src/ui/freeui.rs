@@ -100,7 +100,7 @@ fn library_grid(app: &mut App, ui: &mut Ui, include_liked: bool) {
         items.push(("local:liked".into(), Route::Liked, "Liked Songs".into(), songs(app.free_lib.liked.len()), None));
     }
     for p in &app.free_lib.playlists {
-        items.push((p.uri(), Route::Playlist(format!("local:{}", p.id)), p.name.clone(), songs(p.tracks.len()), p.image().map(str::to_owned)));
+        items.push((p.uri(), Route::Playlist(format!("local:{}", p.id)), p.name.clone(), songs(p.tracks.len()), p.image()));
     }
     grid(ui, items.len(), 168.0, |ui, i, w| {
         let (uri, route, title, sub, img) = &items[i];
@@ -193,7 +193,7 @@ pub fn collection(app: &mut App, ui: &mut Ui, id: Option<&str>) {
         },
     };
     app.register_free(&list);
-    let art = list.iter().find_map(|t| t.image_small.clone());
+    let art = list.iter().find_map(|t| t.cover(true));
     if let Some(u) = &art {
         if let Some(c) = app.color_for(ui.ctx(), u) {
             app.page_tint = Some(c);
@@ -207,7 +207,7 @@ pub fn collection(app: &mut App, ui: &mut Ui, id: Option<&str>) {
         if id.is_none() {
             super::shell::liked_art(ui.painter(), &pal, rect, 10);
         } else {
-            paint_art(app, ui, rect, list.iter().find_map(|t| t.image.as_deref()), 10, icon::PLAYLIST);
+            paint_art(app, ui, rect, list.iter().find_map(|t| t.cover(false)).as_deref(), 10, icon::PLAYLIST);
         }
         ui.add_space(22.0);
         ui.vertical(|ui| {
@@ -328,8 +328,8 @@ pub fn artist(app: &mut App, ui: &mut Ui, name: &str) {
     };
     let all: Vec<FreeTrack> = mine.iter().chain(more.iter()).cloned().collect();
     app.register_free(&all);
-    let art = all.iter().find_map(|t| t.image.clone());
-    if let Some(u) = all.iter().find_map(|t| t.image_small.clone())
+    let art = all.iter().find_map(|t| t.cover(false));
+    if let Some(u) = all.iter().find_map(|t| t.cover(true))
         && let Some(c) = app.color_for(ui.ctx(), &u) {
             app.page_tint = Some(c);
         }

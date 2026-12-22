@@ -226,6 +226,40 @@ impl Default for ShieldSettings {
     }
 }
 
+/// A theme the user made: five colours, everything else follows from them.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct CustomTheme {
+    pub name: String,
+    pub background: [u8; 3],
+    pub cards: [u8; 3],
+    pub text: [u8; 3],
+    pub accent: [u8; 3],
+    pub accent2: [u8; 3],
+}
+
+impl CustomTheme {
+    fn colors(&self) -> [[u8; 3]; 5] {
+        [self.background, self.cards, self.text, self.accent, self.accent2]
+    }
+
+    /// A short code to share the theme with a friend.
+    pub fn code(&self) -> String {
+        let hex: String = self.colors().iter().flatten().map(|b| format!("{b:02x}")).collect();
+        format!("RUSTIFY-{hex}-{}", urlencoding::encode(&self.name))
+    }
+
+    pub fn from_code(code: &str) -> Option<Self> {
+        let (hex, name) = code.trim().strip_prefix("RUSTIFY-")?.split_once('-')?;
+        if hex.len() != 30 || !hex.is_ascii() {
+            return None;
+        }
+        let b: Vec<u8> = (0..15).map(|i| u8::from_str_radix(&hex[i * 2..i * 2 + 2], 16)).collect::<Result<_, _>>().ok()?;
+        let c = |i: usize| [b[i * 3], b[i * 3 + 1], b[i * 3 + 2]];
+        let name: String = urlencoding::decode(name).ok()?.chars().filter(|c| !c.is_control()).take(24).collect();
+        Some(Self { name: if name.trim().is_empty() { "Shared theme".into() } else { name }, background: c(0), cards: c(1), text: c(2), accent: c(3), accent2: c(4) })
+    }
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(default)]
 pub struct Settings {
@@ -239,6 +273,11 @@ pub struct Settings {
     // Appearance
     pub theme: ThemeId,
     pub accent: AccentId,
+    /// Themes the user made, and which one is on (instead of `theme` and `accent`).
+    pub custom_themes: Vec<CustomTheme>,
+    pub custom_theme: Option<usize>,
+    /// The whole app takes on the colours of the playing song's cover.
+    pub cover_theme: bool,
     /// Set once the 1.0.2 default look (Graphite + Ocean blue) has been applied to older settings.
     pub look_v2: bool,
     pub density: Density,
@@ -312,6 +351,20 @@ pub struct Settings {
     pub visualizer: bool,
     /// Stream at lower quality to save data (YouTube bridge).
     pub data_saver: bool,
+    /// Keep playing similar songs when the music runs out.
+    pub endless: bool,
+    pub smart_shuffle: bool,
+    /// Space for songs already played (MB, 0 = don't keep them).
+    pub keep_played_mb: u64,
+    /// YouTube songs: look up the real album cover (Deezer) instead of the video's thumbnail.
+    pub real_covers: bool,
+    /// Japanese and Korean lyrics: show how each line is read.
+    pub romanize: bool,
+    /// Translate lyrics to this language ("" = off), with DeepL when there's a key.
+    pub translate_to: String,
+    pub deepl_key: String,
+    /// Look for new versions of Rustify at start and every few hours.
+    pub auto_update: bool,
 }
 
 impl Default for Settings {
@@ -325,6 +378,9 @@ impl Default for Settings {
             discord_app_id: String::new(),
             theme: ThemeId::Graphite,
             accent: AccentId::Ocean,
+            custom_themes: Vec::new(),
+            custom_theme: None,
+            cover_theme: false,
             look_v2: false,
             density: Density::Comfortable,
             art_corners: ArtCorners::Soft,
@@ -374,6 +430,14 @@ impl Default for Settings {
             karaoke: false,
             visualizer: true,
             data_saver: false,
+            endless: true,
+            smart_shuffle: true,
+            keep_played_mb: 1024,
+            real_covers: true,
+            romanize: true,
+            translate_to: String::new(),
+            deepl_key: String::new(),
+            auto_update: true,
         }
     }
 }

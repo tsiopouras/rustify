@@ -39,6 +39,24 @@ fn bar(app: &mut App, ui: &mut Ui) {
         app.act(crate::app::Action::Nav(crate::app::Route::About));
     }
 
+    // A new version, or how its download is going.
+    let ready = match &app.update {
+        crate::update::State::Available(_) => Some("Update"),
+        crate::update::State::Installing(..) => Some("Updating…"),
+        crate::update::State::Ready(_) => Some("Restart to update"),
+        _ => None,
+    };
+    if let Some(text) = ready {
+        let g = ui.painter().layout_no_wrap(format!("{}  {text}", egui_phosphor::regular::ARROW_CIRCLE_DOWN), theme::semibold(12.0), pal.on_accent);
+        let r = Rect::from_min_size(Pos2::new(rect.left() + 104.0, rect.center().y - 11.0), Vec2::new(g.size().x + 20.0, 22.0));
+        let resp = ui.interact(r, Id::unique("titlebar_update"), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+        ui.painter().rect_filled(r, 11, theme::lerp_color(pal.accent_mid(), Color32::WHITE, if resp.hovered() { 0.12 } else { 0.0 }));
+        ui.painter().galley(r.center() - g.size() / 2.0, g, pal.on_accent);
+        if resp.clicked() {
+            app.modal = Some(crate::app::Modal::Update);
+        }
+    }
+
     // What's playing, centred.
     if let Some(t) = app.player.item() {
         let text = format!("{}  ·  {}", t.name, t.artist_line());

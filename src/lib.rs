@@ -4,9 +4,12 @@
 mod api;
 mod app;
 mod auth;
+mod backup;
+mod card;
 mod config;
 mod data;
 mod discord;
+mod doctor;
 mod dsp;
 mod free;
 mod history;
@@ -15,13 +18,17 @@ mod localfiles;
 mod lyrics;
 mod net;
 mod player;
+mod report;
+mod romaji;
 mod scrobble;
 mod smart;
 mod startup;
 mod system_media;
 mod taskbar;
 mod theme;
+mod translate;
 mod ui;
+mod update;
 mod webplayer;
 mod ytdlp;
 #[cfg(all(windows, target_env = "gnu"))]
@@ -41,6 +48,8 @@ fn icon() -> egui::IconData {
 
 /// The desktop app (Windows; Linux for development).
 pub fn run_desktop() -> eframe::Result {
+    report::install_crash_hook();
+    update::clean_up();
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("Rustify")
@@ -64,6 +73,7 @@ pub fn run_android(android: platform::AndroidApp) -> eframe::Result {
     let dir = android.internal_data_path().unwrap_or_else(std::env::temp_dir);
     config::set_base_dir(dir.clone());
     platform::set_android_app(android.clone());
+    report::install_crash_hook();
     let options = eframe::NativeOptions {
         android_app: Some(android),
         persistence_path: Some(dir.join("window.ron")),

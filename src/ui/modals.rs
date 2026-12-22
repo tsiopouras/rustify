@@ -21,7 +21,8 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
     let phone = screen_w < 600.0;
     let pad: i8 = if phone { 16 } else { 24 };
     let resp = egui::Modal::new(Id::unique("modal"))
-        .backdrop_color(Color32::from_black_alpha(150))
+        // (Editing a theme: the app behind is the preview.)
+        .backdrop_color(Color32::from_black_alpha(if matches!(modal, Modal::Theme { .. }) { 30 } else { 150 }))
         .frame(Frame::new().fill(pal.elevated).corner_radius(14).inner_margin(Margin::same(pad)).stroke(egui::Stroke::new(1.0, pal.border)))
         .show(ctx, |ui| {
             let want: f32 = match modal {
@@ -64,7 +65,7 @@ fn buttons(ui: &mut Ui, pal: &theme::Palette, primary: &str, enabled: bool, busy
 /// Returns false to close.
 fn body(app: &mut App, ui: &mut Ui, modal: &mut Modal) -> bool {
     let pal = app.pal;
-    if let Some(keep) = shared_body(app, ui, modal) {
+    if let Some(keep) = super::extras::body(app, ui, modal).or_else(|| shared_body(app, ui, modal)) {
         return keep;
     }
     if app.free_mode() {
@@ -317,7 +318,8 @@ fn body(app: &mut App, ui: &mut Ui, modal: &mut Modal) -> bool {
             !cancel
         }
         Modal::Palette { query, selected } => palette(app, ui, query, selected),
-        Modal::Import { .. } | Modal::PremiumPrompt | Modal::InAppReconnect | Modal::Smart { .. } => false,
+        // (Drawn by shared_body or extras::body.)
+        _ => false,
     }
 }
 
@@ -652,7 +654,7 @@ fn free_body(app: &mut App, ui: &mut Ui, modal: &mut Modal) -> Option<bool> {
                 .playlists
                 .iter()
                 .filter(|p| p.name.to_lowercase().contains(&f))
-                .map(|p| (p.id.clone(), p.name.clone(), p.tracks.len(), p.image().map(str::to_owned)))
+                .map(|p| (p.id.clone(), p.name.clone(), p.tracks.len(), p.image()))
                 .collect();
             let mut close = false;
             egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
@@ -767,9 +769,17 @@ fn palette(app: &mut App, ui: &mut Ui, query: &mut String, selected: &mut usize)
         Entry { glyph: icon::MOON_STARS, label: "Sleep timer".into(), hint: "Action", action: Action::OpenModal(|| Modal::SleepTimer) },
         Entry { glyph: icon::PLUS, label: "Create playlist".into(), hint: "Action", action: Action::NewPlaylistWith(Vec::new()) },
         Entry { glyph: icon::DOWNLOAD_SIMPLE, label: "Import a playlist".into(), hint: "Action", action: Action::OpenModal(Modal::import) },
+        Entry { glyph: icon::WRENCH, label: "Fix it: check everything".into(), hint: "Action", action: Action::FixIt },
+        Entry { glyph: icon::ARROWS_CLOCKWISE, label: "Check for updates".into(), hint: "Action", action: Action::CheckForUpdate },
+        Entry { glyph: icon::TRANSLATE, label: "Translate lyrics".into(), hint: "Action", action: Action::OpenModal(|| Modal::Translate) },
+        Entry { glyph: icon::BUG, label: "Report a problem".into(), hint: "Action", action: Action::Report },
         Entry { glyph: icon::KEYBOARD, label: "Keyboard shortcuts".into(), hint: "?", action: Action::OpenModal(|| Modal::Shortcuts) },
         Entry { glyph: icon::SIGN_OUT, label: "Log out".into(), hint: "Action", action: Action::SignOut },
     ];
+    if app.free_mode() {
+        let open = || Modal::Backups { list: crate::backup::list(), sure: None };
+        entries.push(Entry { glyph: icon::CLOCK_COUNTER_CLOCKWISE, label: "Library backups".into(), hint: "Action", action: Action::OpenModal(open) });
+    }
     for tab in [LibTab::Playlists, LibTab::Albums, LibTab::Artists, LibTab::Podcasts] {
         let (items, _, _) = super::shell::library_entries(app, tab);
         let (glyph, hint) = match tab {

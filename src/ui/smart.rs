@@ -23,7 +23,7 @@ pub fn pool(app: &App, pool: Pool) -> Vec<Candidate> {
                 .iter()
                 .chain(app.free_lib.playlists.iter().flat_map(|p| p.tracks.iter()))
                 .filter(|t| !t.preview && seen.insert(t.uri()))
-                .map(|t| Candidate { uri: t.uri(), title: t.title.clone(), artist: t.artist.clone(), image: t.image_small.clone().or(t.image.clone()), added: None })
+                .map(|t| Candidate { uri: t.uri(), title: t.title.clone(), artist: t.artist.clone(), image: t.cover(true), added: None })
                 .collect()
         }
         Pool::Liked => app

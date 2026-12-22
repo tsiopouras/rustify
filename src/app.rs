@@ -13,7 +13,7 @@ use crate::theme::{self, Palette};
 use crate::ui;
 use eframe::egui::{self, Color32, Key, Modifiers};
 use poll_promise::Promise;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -114,6 +114,26 @@ pub enum Modal {
     /// Signed in before in-app playback: one reconnect grants Spotify's playback permission.
     InAppReconnect,
     Smart { draft: crate::smart::SmartPlaylist, new: bool },
+    /// A new version of Rustify: what's in it, and installing it.
+    Update,
+    /// Checking (and repairing) everything music needs.
+    FixIt,
+    Report { text: String, crashed: bool },
+    Backups { list: Vec<crate::backup::Backup>, sure: Option<usize> },
+    Translate,
+    /// A lyric card: the lines to pick from, the first one and how many.
+    Card { all: Vec<String>, first: usize, count: usize, square: bool, drawn: Option<DrawnCard> },
+    /// Editing a theme: which one, and what it was before (None: it's new).
+    Theme { index: usize, before: Option<crate::config::CustomTheme>, back_to: Option<usize>, code: String },
+}
+
+/// The card shown in the dialog: what it's of, the picture, and it on screen.
+pub struct DrawnCard {
+    pub card: crate::card::Card,
+    pub job: Promise<Arc<egui::ColorImage>>,
+    pub shown: Option<egui::TextureHandle>,
+    /// `shown` is still an earlier picture.
+    pub stale: bool,
 }
 
 impl Modal {
@@ -255,6 +275,9 @@ pub enum Action {
     Reconnect,
     Fullscreen,
     SignOut,
+    FixIt,
+    CheckForUpdate,
+    Report,
 }
 
 pub struct SignIn {
@@ -269,7 +292,20 @@ pub struct App {
     pub dirty: bool,
     last_save: Instant,
     pub pal: Palette,
-    applied: Option<(ThemeId, AccentId, f32, bool)>,
+    applied: Option<(Palette, f32, bool)>,
+    /// The chosen theme without any cover colours, and how far the cover's have taken over (0..1).
+    base_pal: Palette,
+    cover_k: f32,
+    pub update: crate::update::State,
+    update_checked: Option<Instant>,
+    relaunch: bool,
+    pub fixit: Option<crate::doctor::Run>,
+    /// Similar songs being fetched because the music is about to run out, and the song that was for.
+    endless_job: Option<Promise<Result<Vec<FreeTrack>, String>>>,
+    endless_for: String,
+    /// The playing song's lyrics in Latin letters, and translated ("uri|language").
+    pub romaji: Option<(String, Promise<Vec<String>>)>,
+    pub translation: Option<(String, Promise<Result<Vec<String>, String>>)>,
     pub shield: Arc<Shield>,
     pub sp: Option<Arc<Spotify>>,
     pub store: Store,
@@ -375,6 +411,7 @@ pub struct App {
     pub art_seen: HashMap<String, Instant>,
     last_art_gc: Instant,
     pub cache_size: Option<Promise<u64>>,
+    pub played_size: Option<Promise<(usize, u64)>>,
     pub pending_saves: Vec<PendingSave>,
     pub pending_edits: Vec<PendingEdit>,
     /// Header tint requested by the current page (set during render, shown eased).
@@ -443,7 +480,8 @@ impl App {
         cc.egui_ctx.add_bytes_loader(Arc::new(net::ArtLoader::new(shield.clone())));
         cc.egui_ctx.options_mut(|o| o.zoom_with_keyboard = false);
 
-        let pal = Palette::new(s.theme, s.accent);
+        let pal = Palette::of(&s);
+        let crash = crate::report::take_crash();
         let mut app = Self {
             client_id_input: s.client_id.clone(),
             onboarding_step: if s.onboarding_done { 2 } else { 0 },
@@ -451,6 +489,16 @@ impl App {
             last_save: Instant::now(),
             pal,
             applied: None,
+            base_pal: pal,
+            cover_k: 0.0,
+            update: crate::update::State::Idle,
+            update_checked: None,
+            relaunch: false,
+            fixit: None,
+            endless_job: None,
+            endless_for: String::new(),
+            romaji: None,
+            translation: None,
             shield,
             sp: None,
             store: Store::default(),
@@ -531,6 +579,7 @@ impl App {
             art_seen: HashMap::new(),
             last_art_gc: Instant::now(),
             cache_size: None,
+            played_size: None,
             pending_saves: Vec::new(),
             pending_edits: Vec::new(),
             page_tint: None,
@@ -587,6 +636,10 @@ impl App {
         app.taskbar = crate::taskbar::Taskbar::new(cc, &cc.egui_ctx);
         app.rescan_local(&cc.egui_ctx);
         app.apply_sound();
+        crate::free::set_keep_played(app.s.keep_played_mb);
+        if crash.is_some() {
+            app.modal = Some(Modal::Report { text: app.report_text(), crashed: true });
+        }
         app
     }
 
@@ -667,11 +720,7 @@ impl App {
         if self.free_mode() {
             let shield = self.shield.clone();
             self.radio_job = Some(spawn(ctx, move || {
-                let mut lists = Vec::new();
-                for a in &artists {
-                    lists.push(crate::free::search(&shield, a).unwrap_or_default());
-                }
-                let tracks = crate::smart::interleave(lists, |t| t.uri(), &seed_uri, 50);
+                let tracks = free_radio(&shield, &artists, &seed_uri);
                 if tracks.is_empty() {
                     return Err("Couldn't find songs for this radio.".into());
                 }
@@ -688,12 +737,7 @@ impl App {
             .map(|c| c.uri)
             .collect();
         self.radio_job = Some(spawn(ctx, move || {
-            let mut lists: Vec<Vec<String>> = Vec::new();
-            for a in &artists {
-                let q = format!("artist:\"{a}\"");
-                let found = sp.search(&q, "track").map_err(|e| e.to_string())?;
-                lists.push(found.tracks.map(|p| p.items.into_iter().filter(|t| t.is_playable.unwrap_or(true)).map(|t| t.uri).collect()).unwrap_or_default());
-            }
+            let mut lists = spotify_radio(&sp, &artists).map_err(|e| e.to_string())?;
             lists.push(liked);
             let uris: Vec<String> = std::iter::once(seed_uri.clone()).chain(crate::smart::interleave(lists, |u| u.clone(), &seed_uri, 50)).collect();
             if uris.len() < 2 {
@@ -708,7 +752,221 @@ impl App {
         self.local.fx.set(crate::dsp::FxSettings { eq_on: self.s.eq_on, eq: self.s.eq, karaoke: self.s.karaoke });
         self.local.level = self.s.level_volume;
         self.local.crossfade = self.s.crossfade_secs;
+        self.local.smart_shuffle = self.s.smart_shuffle;
         crate::free::set_data_saver(self.s.data_saver);
+        crate::free::set_real_covers(self.s.real_covers);
+    }
+
+    // ---------------------------------------------------------------------------------------
+    // Keeping going when the music runs out
+
+    fn tick_endless(&mut self, ctx: &egui::Context) {
+        if let Some(r) = self.endless_job.as_ref().and_then(|p| p.ready()).cloned() {
+            self.endless_job = None;
+            match r {
+                Ok(tracks) if self.free_mode() && self.local.current().is_some_and(|t| t.uri() == self.endless_for) => {
+                    let had: HashSet<(String, String)> = self.local.titles().collect();
+                    // Not hour-long mixes, nor ten-second clips.
+                    let songs: Vec<FreeTrack> = tracks.into_iter().filter(|t| !t.preview && (t.duration_ms == 0 || (30_000..=720_000).contains(&t.duration_ms))).collect();
+                    let is_new = |t: &&FreeTrack| !self.local.has(&t.uri()) && !had.contains(&(t.title.to_lowercase(), t.artist.to_lowercase()));
+                    let mut fresh: Vec<FreeTrack> = songs.iter().filter(is_new).take(20).cloned().collect();
+                    if fresh.is_empty() {
+                        // Everything like this has been played: go round again, the latest songs last.
+                        let latest = self.local.just_played(if songs.len() > 8 { 5 } else { 1 });
+                        fresh = songs.into_iter().filter(|t| !latest.contains(&t.uri())).take(20).collect();
+                    }
+                    self.register_free(&fresh);
+                    // The song may have ended while these were being found.
+                    let ended = self.local.extend(fresh);
+                    if ended {
+                        let shield = self.shield.clone();
+                        self.local.next(ctx, &shield, false);
+                    }
+                }
+                Ok(_) => {}
+                Err(e) => crate::report::log(format!("Similar songs: {e}")),
+            }
+        }
+        let Some(t) = self.player.item().filter(|t| self.s.endless && !t.is_episode() && t.uri != self.endless_for) else { return };
+        if self.endless_job.is_some() || !self.player.is_playing() || self.player.state.as_ref().is_some_and(|s| s.repeat_state != "off") {
+            return;
+        }
+        let artist = t.artists.first().map(|a| a.name.clone()).unwrap_or_default();
+        let uri = t.uri.clone();
+        let left = self.player.duration_ms().saturating_sub(self.player.progress_ms());
+        if artist.is_empty() {
+            return;
+        }
+        let artists: Vec<String> = std::iter::once(artist.clone()).chain(crate::smart::co_listened(&self.history.plays, &artist, 3)).collect();
+        if self.free_mode() {
+            // (A few seconds in, so skipping through songs doesn't start a search for each.)
+            if self.local.remaining() == 0 && self.player.progress_ms() > 5_000 && !self.local.is_loading() {
+                let shield = self.shield.clone();
+                self.endless_for = uri.clone();
+                self.endless_job = Some(spawn(ctx, move || Ok(free_radio(&shield, &artists, &uri))));
+            }
+        } else if let Some(sp) = self.sp.clone().filter(|_| (1..25_000).contains(&left)) {
+            self.endless_for = uri.clone();
+            self.endless_job = Some(spawn(ctx, move || {
+                // Spotify repeats the current song in its queue when nothing else is left.
+                if sp.queue().map_err(|e| e.to_string())?.queue.iter().any(|t| t.uri != uri) {
+                    return Ok(Vec::new());
+                }
+                let lists = spotify_radio(&sp, &artists).map_err(|e| e.to_string())?;
+                for u in crate::smart::interleave(lists, |u| u.clone(), &uri, 8) {
+                    sp.add_to_queue(&u).map_err(|e| e.to_string())?;
+                }
+                Ok(Vec::new())
+            }));
+        }
+    }
+
+    // ---------------------------------------------------------------------------------------
+    // Updates, repairs and reports
+
+    pub fn check_for_update(&mut self, ctx: &egui::Context, asked: bool) {
+        self.update_checked = Some(Instant::now());
+        let shield = self.shield.clone();
+        self.update = crate::update::State::Checking(asked, spawn(ctx, move || crate::update::check(&shield)));
+    }
+
+    pub fn install_update(&mut self, ctx: &egui::Context) {
+        let crate::update::State::Available(r) = std::mem::replace(&mut self.update, crate::update::State::Idle) else { return };
+        let got = Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let (shield, r2, g2) = (self.shield.clone(), r.clone(), got.clone());
+        self.update = crate::update::State::Installing(r, got, spawn(ctx, move || crate::update::install(&shield, &r2, &g2)));
+    }
+
+    /// Close and start the version just installed.
+    pub fn restart(&mut self, ctx: &egui::Context) {
+        self.relaunch = true;
+        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+    }
+
+    fn tick_update(&mut self, ctx: &egui::Context) {
+        use crate::update::State;
+        let due = match self.update_checked {
+            None => self.launched.elapsed() > Duration::from_secs(6),
+            Some(t) => t.elapsed() > Duration::from_secs(6 * 3600),
+        };
+        if self.s.auto_update && due && matches!(self.update, State::Idle) {
+            self.check_for_update(ctx, false);
+        }
+        if self.fixit.as_ref().is_some_and(|r| !r.finished && r.job.ready().is_some()) {
+            self.fixit.as_mut().unwrap().finished = true;
+            self.finish_fix(ctx);
+        }
+        match std::mem::replace(&mut self.update, State::Idle) {
+            State::Checking(asked, p) => match p.ready() {
+                None => self.update = State::Checking(asked, p),
+                Some(Ok(Some(r))) => {
+                    self.toast(format!("Rustify {} is ready to install.", r.version), ToastKind::Info);
+                    self.update = State::Available(r.clone());
+                }
+                // (An open update window already says it.)
+                Some(Ok(None)) if asked && !matches!(self.modal, Some(Modal::Update)) => self.toast("You have the newest Rustify.", ToastKind::Success),
+                Some(Err(e)) if asked => self.toast(e.clone(), ToastKind::Error),
+                Some(Err(e)) => crate::report::log(e),
+                Some(Ok(None)) => {}
+            },
+            State::Installing(r, got, p) => match p.ready() {
+                None => {
+                    self.wants_anim = true;
+                    self.update = State::Installing(r, got, p);
+                }
+                Some(Ok(())) => {
+                    self.toast(format!("Rustify {} is installed. Restart to use it.", r.version), ToastKind::Success);
+                    self.update = State::Ready(r);
+                }
+                Some(Err(e)) => {
+                    self.toast(e.clone(), ToastKind::Error);
+                    self.update = State::Available(r);
+                }
+            },
+            s => self.update = s,
+        }
+    }
+
+    pub fn fix_it(&mut self, ctx: &egui::Context) {
+        use crate::webplayer::WebState;
+        let in_app = match &self.web_state {
+            _ if self.free_mode() || !self.s.in_app_playback || !cfg!(windows) => None,
+            WebState::Failed(m, reconnect) => Some(Err((m.clone(), *reconnect))),
+            _ => Some(Ok(())),
+        };
+        let setup = crate::doctor::Setup {
+            free: self.free_mode(),
+            audius: self.s.audius,
+            youtube: self.s.youtube_bridge,
+            lyrics: self.s.lyrics_enabled,
+            spotify: self.sp.clone(),
+            in_app,
+        };
+        self.fixit = Some(crate::doctor::start(ctx, self.shield.clone(), setup));
+        self.modal = Some(Modal::FixIt);
+    }
+
+    /// What the checks can't do from their own thread, once they're done.
+    pub fn finish_fix(&mut self, ctx: &egui::Context) {
+        use crate::webplayer::WebState;
+        let shield = self.shield.clone();
+        if self.free_mode() {
+            self.apply_youtube_bridge();
+            if self.local.current().is_some() && !self.local.is_playing() {
+                self.local.reopen_output(ctx, &shield);
+            }
+        } else if matches!(self.web_state, WebState::Failed(_, false)) {
+            self.web_state = WebState::Off;
+            crate::player::request_in_app_start();
+        }
+        self.lyrics = None;
+    }
+
+    pub fn report_text(&self) -> String {
+        let yes = |b: bool| if b { "on" } else { "off" }.to_string();
+        crate::report::build(&[
+            ("Mode", if self.free_mode() { "Free".into() } else { "Spotify".into() }),
+            ("Signed in to Spotify", yes(self.sp.is_some())),
+            ("Spotify inside Rustify", format!("{} ({:?})", yes(self.s.in_app_playback), self.web_state)),
+            ("Audius", yes(self.s.audius)),
+            ("YouTube bridge", format!("{}, yt-dlp {}, Deno {}", yes(self.s.youtube_bridge), if self.ytdlp_found.is_some() { "found" } else { "missing" }, if crate::ytdlp::has_deno() { "found" } else { "missing" })),
+            ("Crossfade", format!("{} s", self.s.crossfade_secs)),
+            ("Equaliser / karaoke", format!("{} / {}", yes(self.s.eq_on), yes(self.s.karaoke))),
+        ])
+    }
+
+    /// Lyrics in Latin letters and translated, worked out once per song while a lyrics view is open.
+    fn tick_lyric_extras(&mut self, ctx: &egui::Context) {
+        let Some((uri, Some(Ok(l)))) = self.lyrics.as_ref().map(|(u, p)| (u, p.ready())) else { return };
+        let to = self.s.translate_to.clone();
+        let key = format!("{uri}|{to}|{}", self.s.deepl_key.len());
+        let want_romaji = self.s.romanize && self.romaji.as_ref().is_none_or(|(u, _)| u != uri);
+        let want_translation = !to.is_empty() && self.translation.as_ref().is_none_or(|(k, _)| *k != key);
+        if !want_romaji && !want_translation {
+            return;
+        }
+        let (uri, lines) = (uri.clone(), l.lines());
+        if want_romaji {
+            let lines = lines.clone();
+            self.romaji = Some((uri, spawn(ctx, move || crate::romaji::lines(&lines))));
+        }
+        if want_translation {
+            let (shield, deepl) = (self.shield.clone(), self.s.deepl_key.clone());
+            self.translation = Some((key, spawn(ctx, move || crate::translate::lines(&shield, &lines, &to, &deepl))));
+        }
+    }
+
+    /// (In Latin letters, translated) for line `i` of the playing song; empty when there's nothing.
+    pub fn lyric_extras(&self, uri: &str, i: usize) -> (String, String) {
+        let r = self.romaji.as_ref().filter(|(u, _)| self.s.romanize && u == uri).and_then(|(_, p)| p.ready()).and_then(|v| v.get(i));
+        let t = self
+            .translation
+            .as_ref()
+            .filter(|(k, _)| !self.s.translate_to.is_empty() && k.starts_with(&format!("{uri}|{}|", self.s.translate_to)))
+            .and_then(|(_, p)| p.ready())
+            .and_then(|r| r.as_ref().ok())
+            .and_then(|v| v.get(i));
+        (r.cloned().unwrap_or_default(), t.cloned().unwrap_or_default())
     }
 
     /// Scan the music folders again (in the background).
@@ -1219,6 +1477,21 @@ impl App {
         }
     }
 
+    /// Put a backup in place of the Free-mode library (which is itself kept as a backup first).
+    pub fn restore_library(&mut self, from: &std::path::Path) -> bool {
+        let Some(lib) = crate::backup::read(from) else {
+            self.toast("That backup can't be read.", ToastKind::Error);
+            return false;
+        };
+        crate::backup::keep_before_restore(&FreeLibrary::path());
+        self.free_lib = lib;
+        self.save_free_lib();
+        let all: Vec<FreeTrack> = self.free_lib.liked.iter().chain(self.free_lib.playlists.iter().flat_map(|p| p.tracks.iter())).cloned().collect();
+        self.register_free(&all);
+        self.toast("Your library is restored.", ToastKind::Success);
+        true
+    }
+
     pub fn save_free_lib(&mut self) {
         if let Err(e) = self.free_lib.save() {
             self.toast(format!("Couldn't save your library: {e}"), ToastKind::Error);
@@ -1242,6 +1515,9 @@ impl App {
 
     pub fn toast(&mut self, text: impl Into<String>, kind: ToastKind) {
         let text = text.into();
+        if matches!(kind, ToastKind::Error) {
+            crate::report::log(&text);
+        }
         self.toasts.retain(|t| t.text != text);
         self.toasts.push(Toast { text, kind, at: Instant::now() });
         if self.toasts.len() > 3 {
@@ -1259,6 +1535,7 @@ impl App {
     }
 
     fn on_route_change(&mut self) {
+        self.played_size = None;
         self.trim_images = true;
         self.route_at = Instant::now();
         self.scroll_to_top = true;
@@ -1483,6 +1760,14 @@ impl App {
                 }
             }
             Action::StartRadio(seed) => self.start_radio(ctx, *seed),
+            Action::FixIt => self.fix_it(ctx),
+            Action::Report => self.modal = Some(Modal::Report { text: self.report_text(), crashed: false }),
+            Action::CheckForUpdate => {
+                if matches!(self.update, crate::update::State::Idle) {
+                    self.check_for_update(ctx, true);
+                }
+                self.modal = Some(Modal::Update);
+            }
             Action::MiniPin => {
                 self.s.mini_pinned = !self.s.mini_pinned;
                 self.dirty = true;
@@ -1600,6 +1885,8 @@ impl App {
         self.tick_scrobbling();
         self.tick_radio();
         self.tick_local();
+        self.tick_update(ctx);
+        self.tick_endless(ctx);
         if self.free_mode() {
             self.tick_free(ctx);
         } else if let Some(sp) = self.sp.clone() {
@@ -1648,7 +1935,7 @@ impl App {
         // Remember the song for start-up resume; resume it once when started with Windows.
         if let Some(t) = self.local.current()
             && self.s.last_free.as_ref().is_none_or(|(l, _)| l.uri() != t.uri()) {
-                self.s.last_free = Some((t.clone(), self.local.context.clone()));
+                self.s.last_free = Some((t.clone(), self.local.context.clone().filter(|_| self.local.from_context())));
                 self.dirty = true;
             }
         let resume_now = std::mem::take(&mut self.resume_pending) && self.local.current().is_none();
@@ -1728,6 +2015,7 @@ impl App {
         if let Some(on) = req.shuffle {
             self.local.shuffle = on;
         }
+        self.local.recent = self.history.plays.iter().rev().take(60).map(|p| p.uri.clone()).collect();
         let shield = self.shield.clone();
         self.local.play_list(ctx, &shield, list, start, context);
     }
@@ -2078,16 +2366,21 @@ impl App {
                     self.lyrics = Some((id, spawn(ctx, move || lyrics::fetch(&shield, &title, &artist, &album, dur))));
                 }
             }
+        if self.lyrics_wanted {
+            self.tick_lyric_extras(ctx);
+        }
         self.lyrics_wanted = false;
 
         // Album-art tint, eased toward the current artwork's colour.
-        let target = self
-            .player
-            .item()
-            .and_then(|t| t.image(64).map(str::to_owned))
-            .and_then(|u| self.color_for(ctx, &u))
-            .filter(|_| self.s.dynamic_colors)
-            .unwrap_or(self.pal.accent2);
+        let cover = self.player.item().and_then(|t| t.image(64).map(str::to_owned)).and_then(|u| self.color_for(ctx, &u)).filter(|_| self.s.dynamic_colors || self.s.cover_theme);
+        // The whole app in the cover's colours: eased in, and back out when nothing plays.
+        let want = if self.s.cover_theme && cover.is_some() { 1.0 } else { 0.0 };
+        if self.cover_k != want {
+            let step = if self.s.animations { 0.06 } else { 1.0 };
+            self.cover_k = if want > self.cover_k { (self.cover_k + step).min(want) } else { (self.cover_k - step).max(want) };
+            ctx.request_repaint_after(Duration::from_millis(16));
+        }
+        let target = cover.unwrap_or(self.base_pal.accent2);
         if self.tint != target {
             let k = if self.s.animations { 0.08 } else { 1.0 };
             self.tint = theme::ease_color(self.tint, target, k);
@@ -2420,7 +2713,8 @@ impl App {
             if i.consume_key(shift, Key::Questionmark) || i.consume_key(Modifiers::NONE, Key::Questionmark) {
                 acts.push(Action::OpenModal(|| Modal::Shortcuts));
             }
-            if i.consume_key(Modifiers::NONE, Key::Escape) {
+            // (A dialog closes itself with Escape: leave it the key.)
+            if self.modal.is_none() && (self.overlay != Overlay::None || self.fullscreen) && i.consume_key(Modifiers::NONE, Key::Escape) {
                 if self.overlay != Overlay::None {
                     acts.push(Action::SetOverlay(Overlay::None));
                 } else if self.fullscreen {
@@ -2445,14 +2739,33 @@ impl App {
     }
 
     fn apply_style(&mut self, ctx: &egui::Context) {
-        let key = (self.s.theme, self.s.accent, self.s.ui_scale, self.s.animations);
+        self.base_pal = Palette::of(&self.s);
+        let pal = if self.cover_k > 0.0 { self.base_pal.toward(&self.base_pal.with_cover(self.tint), self.cover_k) } else { self.base_pal };
+        let key = (pal, self.s.ui_scale, self.s.animations);
         if self.applied != Some(key) {
-            self.pal = Palette::new(self.s.theme, self.s.accent);
+            self.pal = pal;
             theme::apply(ctx, &self.pal, &self.s);
             self.applied = Some(key);
         }
         *self.shield.lyrics_enabled.write() = self.s.lyrics_enabled;
     }
+}
+
+/// Songs by these artists, mixed (Free mode).
+fn free_radio(shield: &Shield, artists: &[String], seed: &str) -> Vec<FreeTrack> {
+    let lists = artists.iter().map(|a| crate::free::search(shield, a).unwrap_or_default()).collect();
+    crate::smart::interleave(lists, |t| t.uri(), seed, 50)
+}
+
+/// Songs by each of these artists on Spotify.
+fn spotify_radio(sp: &Spotify, artists: &[String]) -> ApiResult<Vec<Vec<String>>> {
+    artists
+        .iter()
+        .map(|a| {
+            let found = sp.search(&format!("artist:\"{a}\""), "track")?;
+            Ok(found.tracks.map(|p| p.items.into_iter().filter(|t| t.is_playable.unwrap_or(true)).map(|t| t.uri).collect()).unwrap_or_default())
+        })
+        .collect()
 }
 
 pub struct PendingSave {
@@ -2788,6 +3101,12 @@ impl eframe::App for App {
             si.cancel.store(true, Ordering::Relaxed);
         }
         self.flush_settings();
+        if self.relaunch {
+            // The new copy needs the media keys and Spotify's player for itself.
+            self.hotkeys = None;
+            self.stop_webplayer();
+            crate::update::relaunch();
+        }
     }
 
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
