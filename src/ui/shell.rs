@@ -11,6 +11,7 @@ use eframe::egui::{
     self, Align, Align2, Color32, CursorIcon, Frame, Id, Layout, Margin, Pos2, Rect, RichText, Sense,
     Stroke, Ui, UiBuilder, Vec2,
 };
+use crate::market::Ext;
 use egui_phosphor::regular as icon;
 
 pub fn main_layout(app: &mut App, ui: &mut Ui) {
@@ -25,13 +26,16 @@ pub fn main_layout(app: &mut App, ui: &mut Ui) {
         .show_separator_line(false)
         .frame(Frame::new().fill(pal.sidebar).inner_margin(Margin { left: 8, right: 8, top: 4, bottom: 8 }))
         .show(ui, |ui| {
-            let dock = ui.max_rect();
+            let floating = app.s.market.has(Ext::Floating);
+            let dock = if floating { ui.max_rect().shrink2(Vec2::new((ui.max_rect().width() * 0.06).min(90.0), 3.0)) } else { ui.max_rect() };
+            let round: u8 = if floating { 42 } else { 16 };
             let glow = theme::lerp_color(pal.surface, app.tint, 0.32);
-            ui.painter().rect_filled(dock.translate(Vec2::new(0.0, 3.0)), 16, Color32::from_black_alpha(60));
-            theme::gradient_rounded(ui.ctx(), ui.painter(), dock, 16, glow, pal.surface, Vec2::new(1.0, 0.25));
-            ui.painter().rect_stroke(dock, 16, Stroke::new(1.0, with_alpha(pal.text, 0.06)), egui::StrokeKind::Inside);
-            let mut inner = ui.new_child(UiBuilder::new().max_rect(dock.shrink2(Vec2::new(14.0, 8.0))).layout(Layout::left_to_right(Align::Center)));
+            ui.painter().rect_filled(dock.translate(Vec2::new(0.0, 3.0)), round, Color32::from_black_alpha(60));
+            theme::gradient_rounded(ui.ctx(), ui.painter(), dock, round, glow, pal.surface, Vec2::new(1.0, 0.25));
+            ui.painter().rect_stroke(dock, round, Stroke::new(1.0, with_alpha(pal.text, 0.06)), egui::StrokeKind::Inside);
+            let mut inner = ui.new_child(UiBuilder::new().max_rect(dock.shrink2(Vec2::new(if floating { 28.0 } else { 14.0 }, if floating { 5.0 } else { 8.0 }))).layout(Layout::left_to_right(Align::Center)));
             player_bar(app, &mut inner);
+            app.market.perch = Some(dock);
         });
 
     // The page keeps at least PAGE_MIN: the sidebar gives way first, then the side panel floats over
@@ -42,30 +46,44 @@ pub fn main_layout(app: &mut App, ui: &mut Ui) {
     let side_docked = side_open && total - 220.0 - 300.0 >= PAGE_MIN;
     let side_room = if side_docked { 300.0 } else { 0.0 };
     let sidebar_max = (total - PAGE_MIN - side_room).clamp(220.0, 420.0);
+    let down = ui.ctx().input(|i| i.pointer.any_down());
+    let same_window = (total - app.last_widths[0]).abs() < 0.5;
     let side = egui::Panel::left("sidebar")
         .resizable(true)
         .default_size(app.s.sidebar_width.min(sidebar_max))
-        .size_range(220.0..=sidebar_max)
+        .size_range(kept_range(220.0..=sidebar_max, app.s.sidebar_width, app.last_widths[1], down))
         .show_separator_line(false)
         .frame(Frame::new().fill(pal.sidebar).inner_margin(Margin { left: 8, right: 0, top: 8, bottom: 0 }))
         .show(ui, |ui| sidebar(app, ui));
-    let w = side.response.rect.width() - 8.0;
-    // Only a drag changes the saved width, not the squeeze from a small window.
-    if (w - app.s.sidebar_width).abs() > 1.0 && w < sidebar_max - 1.0 && !ui.ctx().input(|i| i.pointer.any_down()) {
-        app.s.sidebar_width = w.clamp(220.0, 420.0);
+    let left_w = side.response.rect.width();
+    // Only a drag changes a saved width, not the squeeze from a small window.
+    let left_drag = down && same_window && app.last_widths[1] > 0.0 && (left_w - app.last_widths[1]).abs() > 0.5;
+    if left_drag {
+        app.s.sidebar_width = left_w;
         app.dirty = true;
     }
 
+    let mut right_w = 0.0;
     if side_docked {
-        let side_max = (total - side.response.rect.width() - PAGE_MIN).clamp(300.0, 480.0);
-        egui::Panel::right("side_panel")
+        let side_max = (total - left_w - PAGE_MIN).clamp(300.0, 640.0);
+        let panel = egui::Panel::right("side_panel")
             .resizable(true)
-            .default_size(340.0_f32.min(side_max))
-            .size_range(300.0..=side_max)
+            .default_size(app.s.side_panel_width.clamp(300.0, side_max))
+            .size_range(kept_range(300.0..=side_max, app.s.side_panel_width, app.last_widths[2], down))
             .show_separator_line(false)
             .frame(Frame::new().fill(pal.sidebar).inner_margin(Margin { left: 0, right: 8, top: 8, bottom: 0 }))
-            .show(ui, |ui| nowplaying::side_panel(app, ui));
+            .show(ui, |ui| {
+                // A panel shrinks to its contents, and undid every drag. Fill it instead.
+                ui.take_available_width();
+                nowplaying::side_panel(app, ui)
+            });
+        right_w = panel.response.rect.width();
+        if down && same_window && !left_drag && app.last_widths[2] > 0.0 && (right_w - app.last_widths[2]).abs() > 0.5 {
+            app.s.side_panel_width = right_w;
+            app.dirty = true;
+        }
     }
+    app.last_widths = [total, left_w, right_w];
 
     let mut page_rect = Rect::NOTHING;
     egui::CentralPanel::no_frame()
@@ -98,7 +116,15 @@ pub fn main_layout(app: &mut App, ui: &mut Ui) {
         floating_side_panel(app, ui, page_rect);
     }
     nowplaying::overlay(app, ui);
+    super::market::pets(app, ui);
     modals::show(app, ui.ctx());
+}
+
+/// The widths a panel may have now. While nothing is held, a panel narrower than the user
+/// chose (a small window squeezed it) goes back to it as far as there's room.
+fn kept_range(range: std::ops::RangeInclusive<f32>, want: f32, last: f32, down: bool) -> std::ops::RangeInclusive<f32> {
+    let want = want.clamp(*range.start(), *range.end());
+    if !down && last > 0.0 && last < want - 1.0 { want..=want } else { range }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -139,6 +165,7 @@ fn phone_layout(app: &mut App, ui: &mut Ui) {
         page(app, &mut inner);
     });
     nowplaying::overlay(app, ui);
+    super::market::pets(app, ui);
     modals::show(app, ui.ctx());
 }
 
@@ -155,7 +182,7 @@ fn phone_tab_of(route: &Route) -> usize {
         Route::Home => 0,
         Route::Search => 1,
         Route::Stats | Route::Top => 3,
-        Route::Settings | Route::Shield | Route::About => 4,
+        Route::Settings | Route::Market | Route::Shield | Route::About => 4,
         _ => 2,
     }
 }
@@ -200,13 +227,14 @@ fn phone_mini_player(app: &mut App, ui: &mut Ui) {
     let pal = app.pal;
     let Some(t) = app.player.item().cloned() else { return };
     let card = ui.max_rect();
+    app.market.perch = Some(card);
     let glow = theme::lerp_color(pal.surface, app.tint, 0.4);
     theme::gradient_rounded(ui.ctx(), ui.painter(), card, 12, glow, pal.surface, Vec2::new(1.0, 0.25));
     // Tap anywhere but the buttons: the full-screen player, with lyrics.
     let open = ui.interact(card, Id::unique("phone_mini_open"), Sense::click());
     let art = Rect::from_min_size(card.min + Vec2::new(8.0, 8.0), Vec2::splat(card.height() - 16.0));
     ui.ctx().data_mut(|d| d.insert_temp(super::nowplaying::cover_spot(false), art));
-    paint_art(app, ui, art, t.image(300), 6, icon::MUSIC_NOTES);
+    paint_cover(app, ui, art, t.image(300), 6);
     let text_left = card.left() + card.height() + 2.0;
     let buttons_w = 96.0;
     let mut txt = ui.new_child(UiBuilder::new().max_rect(Rect::from_min_max(Pos2::new(text_left, card.top() + 11.0), Pos2::new(card.right() - buttons_w, card.bottom()))).layout(Layout::top_down(Align::Min)));
@@ -299,6 +327,7 @@ fn page(app: &mut App, ui: &mut Ui) {
                     Route::Album(id) => super::collection::album(app, ui, &id),
                     Route::Artist(id) => super::collection::artist(app, ui, &id),
                     Route::Show(id) => super::collection::show(app, ui, &id),
+                    Route::Market => super::market::page(app, ui),
                     Route::Shield => super::settings::shield(app, ui),
                     Route::Settings => super::settings::settings(app, ui),
                     Route::About => super::settings::about(app, ui),
@@ -310,11 +339,12 @@ fn page(app: &mut App, ui: &mut Ui) {
 // ---------------------------------------------------------------------------------------------
 // Sidebar
 
-const NAV: [(&str, &str, fn() -> Route); 6] = [
+const NAV: [(&str, &str, fn() -> Route); 7] = [
     (icon::HOUSE, "Home", || Route::Home),
     (icon::MAGNIFYING_GLASS, "Search", || Route::Search),
     (icon::CHART_BAR, "Your Top", || Route::Top),
     (icon::CHART_LINE_UP, "Stats", || Route::Stats),
+    (icon::STOREFRONT, "Marketplace", || Route::Market),
     (icon::SHIELD_CHECK, "Shield", || Route::Shield),
     (icon::GEAR, "Settings", || Route::Settings),
 ];
@@ -812,19 +842,20 @@ fn profile_button(app: &mut App, ui: &mut Ui) {
     let (rect, resp) = ui.allocate_exact_size(Vec2::splat(38.0), Sense::click());
     let hover = anim(ui, resp.id.with("h"), resp.hovered());
     ui.painter().circle_filled(rect.center(), 19.0, with_alpha(Color32::BLACK, 0.5));
-    let img = app.me().and_then(|m| pick_image(&m.images, 64).map(str::to_owned));
+    let hidden = app.s.market.has(Ext::HideName);
+    let img = app.me().and_then(|m| pick_image(&m.images, 64).map(str::to_owned)).filter(|_| !hidden);
     let inner = Rect::from_center_size(rect.center(), Vec2::splat(30.0 + hover * 2.0));
     if img.is_some() {
         paint_art(app, ui, inner, img.as_deref(), 15, icon::USER);
     } else {
-        let initial = app.me().and_then(|m| m.name().chars().next()).unwrap_or('?').to_uppercase().to_string();
+        let initial = if hidden { icon::USER.to_string() } else { app.me().and_then(|m| m.name().chars().next()).unwrap_or('?').to_uppercase().to_string() };
         theme::gradient_circle(ui.painter(), inner.center(), 15.0, pal.accent, pal.accent2);
-        ui.painter().text(inner.center(), Align2::CENTER_CENTER, initial, theme::bold(14.0), pal.on_accent);
+        ui.painter().text(inner.center(), Align2::CENTER_CENTER, initial, if hidden { theme::regular(16.0) } else { theme::bold(14.0) }, pal.on_accent);
     }
     let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
     egui::Popup::menu(&resp).width(240.0).show(|ui| {
         if let Some(me) = app.me() {
-            ui.label(RichText::new(me.name()).font(theme::bold(15.0)).color(pal.text));
+            ui.label(RichText::new(if hidden { "Hidden" } else { me.name() }).font(theme::bold(15.0)).color(pal.text));
             ui.label(RichText::new("Spotify account").small().color(pal.text_faint));
             ui.separator();
         }
@@ -923,10 +954,10 @@ fn now_playing_info(app: &mut App, ui: &mut Ui) {
     let url = track.image(64).map(str::to_owned);
     let (rect, resp) = ui.allocate_exact_size(Vec2::splat(56.0), Sense::click());
     ui.ctx().data_mut(|d| d.insert_temp(super::nowplaying::cover_spot(false), rect));
-    paint_art(app, ui, rect, url.as_deref(), 6, icon::MUSIC_NOTES);
+    paint_cover(app, ui, rect, url.as_deref(), 6);
     let hover = anim(ui, resp.id.with("h"), resp.hovered());
     if hover > 0.0 {
-        ui.painter().rect_filled(rect, 6, with_alpha(Color32::BLACK, 0.45 * hover));
+        ui.painter().rect_filled(rect, if app.s.market.has(Ext::Spin) { 28 } else { 6 }, with_alpha(Color32::BLACK, 0.45 * hover));
         ui.painter().text(rect.center(), Align2::CENTER_CENTER, icon::ARROWS_OUT_SIMPLE, theme::regular(20.0), with_alpha(Color32::WHITE, hover));
     }
     if resp.on_hover_cursor(CursorIcon::PointingHand).on_hover_text("Expand (Now Playing)").clicked() {
@@ -1049,10 +1080,11 @@ fn time_label(ui: &mut Ui, pal: &theme::Palette, text: &str, w: f32, align: Alig
 fn right_controls(app: &mut App, ui: &mut Ui) {
     let pal = app.pal;
     ui.spacing_mut().item_spacing.x = 2.0;
-    if icon_button(ui, &pal, icon::ARROWS_OUT_SIMPLE, 17.0, false, "Full-screen Now Playing").clicked() {
+    let tidy = app.s.market.has(Ext::Declutter);
+    if !tidy && icon_button(ui, &pal, icon::ARROWS_OUT_SIMPLE, 17.0, false, "Full-screen Now Playing").clicked() {
         app.act(Action::SetOverlay(Overlay::NowPlaying));
     }
-    if icon_button(ui, &pal, icon::PICTURE_IN_PICTURE, 17.0, false, "Mini player (Ctrl+M)").clicked() {
+    if !tidy && icon_button(ui, &pal, icon::PICTURE_IN_PICTURE, 17.0, false, "Mini player (Ctrl+M)").clicked() {
         app.act(Action::Mini(true));
     }
     // Volume
@@ -1101,8 +1133,11 @@ fn right_controls(app: &mut App, ui: &mut Ui) {
     if icon_button(ui, &pal, icon::MICROPHONE_STAGE, 18.0, app.side == Side::Lyrics, "Lyrics (L)").clicked() {
         app.act(Action::ToggleSide(Side::Lyrics));
     }
-    if icon_button(ui, &pal, icon::SIDEBAR_SIMPLE, 18.0, app.side == Side::NowPlaying, "Now Playing view").clicked() {
+    if !tidy && icon_button(ui, &pal, icon::SIDEBAR_SIMPLE, 18.0, app.side == Side::NowPlaying, "Now Playing view").clicked() {
         app.act(Action::ToggleSide(Side::NowPlaying));
+    }
+    if app.s.market.song_tools() && app.player.item().is_some() && icon_button(ui, &pal, icon::PUZZLE_PIECE, 18.0, app.market.loop_b.is_some(), "Song tools").clicked() {
+        super::market::open_tools(app);
     }
     if app.player.sleep.is_some()
         && icon_button(ui, &pal, icon::MOON_STARS, 17.0, true, &sleep_label(app)).clicked() {

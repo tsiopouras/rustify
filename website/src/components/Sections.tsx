@@ -139,15 +139,15 @@ function Features() {
 
 /* ---------- New in this version ---------- */
 const FRESH: [string, string][] = [
-  ['Your own themes', 'Pick every colour, watch the app change, share it as a code.'],
-  ['Colours from the cover', 'The whole app takes on the colours of the song.'],
-  ['Lyrics in your language', 'A translation under each line, and Japanese and Korean in Latin letters.'],
-  ['Lyric cards', 'Turn your favourite lines into a picture to share.'],
-  ['Never-ending music', 'When your list runs out, similar songs keep playing.'],
-  ['Gapless & smart shuffle', 'No pause between songs in Free mode, no artist twice in a row if it can be helped.'],
-  ['Updates itself', 'One click on Windows and Linux, checked before it installs.'],
-  ['Fix it', 'One button checks everything and repairs what it can.'],
-  ['Library backups', 'Kept every day. Restore with one click.'],
+  ['Marketplace', 'The most popular Spicetify extensions, themes and looks, rebuilt for Rustify.'],
+  ['126 themes to pick from', 'Real colours from Dribbblish, Catppuccin, Nord, Comfy and more, plus any theme on GitHub.'],
+  ['Cut skipper', 'Jumps over sponsor messages and talking in YouTube uploads.'],
+  ['Trash bin & skip rules', 'Never hear a song or artist again. Skip explicit songs, remixes or live versions.'],
+  ['Loop & bookmarks', 'Repeat just one part of a song, or save a moment and jump back to it.'],
+  ['Notes & artist stories', 'Write on any song, and read who you are listening to.'],
+  ['Cats', 'One dances to the beat, one chases your mouse, one rides the progress bar.'],
+  ['Spinning record', 'Covers become a record that turns while the music plays.'],
+  ['Phrase to playlist', 'Type a sentence and get songs whose titles spell it out.'],
 ]
 
 function Fresh() {
@@ -177,7 +177,8 @@ const rows: [string, string, string][] = [
   ['Works without a Spotify account', 'Free mode: Audius, your files, YouTube', '—'],
   ['Import from other apps', '6 apps + any CSV', '—'],
   ['Rule-based smart playlists', '✓', '—'],
-  ['Themes', '6 themes, 8 accents and your own', '—'],
+  ['Themes', '6 built in, 126 in the Marketplace, and your own', '—'],
+  ['Extensions', '13, plus 10 looks', '—'],
   ['App colours from the album cover', '✓', '—'],
   ['Japanese & Korean lyrics in Latin letters', '✓', '—'],
   ['ListenBrainz scrobbling', '✓', '—'],

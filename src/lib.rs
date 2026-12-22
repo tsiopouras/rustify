@@ -16,6 +16,7 @@ mod history;
 mod local;
 mod localfiles;
 mod lyrics;
+mod market;
 mod net;
 mod player;
 mod report;

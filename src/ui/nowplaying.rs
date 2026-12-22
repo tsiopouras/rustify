@@ -10,6 +10,7 @@ use eframe::egui::{
     self, Align, Align2, Color32, CursorIcon, Frame, Id, Layout, Margin, Pos2, Rect, RichText, Sense, Stroke, Ui,
     UiBuilder, Vec2,
 };
+use crate::market::Ext;
 use egui_phosphor::regular as icon;
 
 pub fn side_panel(app: &mut App, ui: &mut Ui) {
@@ -82,8 +83,9 @@ fn now_playing_card(app: &mut App, ui: &mut Ui) {
     };
     let w = ui.available_width();
     let (rect, resp) = ui.allocate_exact_size(Vec2::splat(w), Sense::click());
-    ui.painter().rect_filled(rect.translate(Vec2::new(0.0, 8.0)).shrink(8.0), 10, Color32::from_black_alpha(100));
-    paint_art(app, ui, rect, t.image(640), app.s.art_corners.radius(w), icon::MUSIC_NOTES);
+    let spin = app.s.market.has(crate::market::Ext::Spin);
+    ui.painter().rect_filled(rect.translate(Vec2::new(0.0, 8.0)).shrink(8.0), if spin { 255 } else { 10 }, Color32::from_black_alpha(100));
+    paint_cover(app, ui, rect, t.image(640), app.s.art_corners.radius(w));
     if resp.on_hover_cursor(CursorIcon::PointingHand).on_hover_text("Expand").clicked() {
         app.act(Action::SetOverlay(Overlay::NowPlaying));
     }
@@ -115,6 +117,10 @@ fn now_playing_card(app: &mut App, ui: &mut Ui) {
     ui.add_space(14.0);
     lyrics_card(app, ui, &t);
     ui.add_space(10.0);
+    if app.s.market.has(Ext::Wiki) && !t.is_episode() {
+        info_card(ui, &pal, |ui| super::market::about_artist(app, ui, &t));
+        ui.add_space(10.0);
+    }
     info_card(ui, &pal, |ui| {
         ui.label(RichText::new("About this track").font(theme::bold(15.0)).color(pal.text));
         ui.add_space(6.0);
@@ -365,6 +371,10 @@ fn queue_view(app: &mut App, ui: &mut Ui) {
         }
         ui.add_space(12.0);
         ui.label(RichText::new("Next up").font(theme::bold(15.0)).color(pal.text));
+        if app.s.market.has(Ext::QueueTime) {
+            let (n, ms) = app.local.time_left();
+            queue_time(ui, &pal, n, ms);
+        }
         ui.add_space(4.0);
         let next = app.local.queue_view();
         if next.is_empty() {
@@ -400,6 +410,9 @@ fn queue_view(app: &mut App, ui: &mut Ui) {
                         }
                 });
             });
+            if app.s.market.has(Ext::QueueTime) {
+                queue_time(ui, &pal, q.queue.len(), q.queue.iter().map(|t| t.duration_ms).sum());
+            }
             ui.add_space(4.0);
             if q.queue.is_empty() {
                 ui.label(RichText::new("Your queue is empty. Right-click any song → Add to queue.").color(pal.text_dim));
@@ -417,6 +430,14 @@ fn queue_view(app: &mut App, ui: &mut Ui) {
             }
         }
         _ => skeleton_rows(ui, &pal, 5, 52.0),
+    }
+}
+
+fn queue_time(ui: &mut Ui, pal: &theme::Palette, n: usize, ms: u64) {
+    if n > 0 {
+        let min = ms.div_ceil(60_000);
+        let time = if min >= 60 { format!("{} h {} min", min / 60, min % 60) } else { format!("{min} min") };
+        ui.label(RichText::new(format!("{}, {time}", songs(n as u64))).size(12.5).color(pal.text_dim));
     }
 }
 
@@ -1080,6 +1101,10 @@ pub fn device_list(app: &mut App, ui: &mut Ui) {
 /// Soft, slowly drifting glows in the cover's main colours, darkened enough for white text.
 pub fn backdrop(app: &mut App, ui: &Ui, rect: Rect) {
     let pal = app.pal;
+    if app.s.market.has(Ext::DarkLyrics) {
+        ui.painter().rect_filled(rect, if app.overlay == Overlay::None { 12 } else { 0 }, Color32::from_gray(6));
+        return;
+    }
     let ctx = ui.ctx().clone();
     // The cover itself, blurred and slowly flowing (like Spicy Lyrics). Until it's ready, or
     // with cover colours off, the colour glows below stand in.
@@ -1295,6 +1320,9 @@ fn full_screen(app: &mut App, ui: &mut Ui, rect: Rect) {
         if icon_button(ui, &pal, fs, 18.0, false, "Full screen (F11)").clicked() {
             app.act(Action::Fullscreen);
         }
+        if app.s.market.song_tools() && app.player.item().is_some() && icon_button(ui, &pal, icon::PUZZLE_PIECE, 18.0, app.market.loop_b.is_some(), "Song tools").clicked() {
+            super::market::open_tools(app);
+        }
         let tip = if app.overlay_hide_lyrics { "Show lyrics" } else { "Hide lyrics" };
         if app.free_mode() && icon_button(ui, &pal, icon::MICROPHONE_SLASH, 18.0, app.s.karaoke, if app.s.karaoke { "Karaoke on (singer reduced)" } else { "Karaoke: reduce the singer" }).clicked() {
             app.s.karaoke = !app.s.karaoke;
@@ -1345,7 +1373,7 @@ fn phone_full_screen(app: &mut App, ui: &mut Ui, body: Rect, track: Option<&Trac
     let head = Rect::from_min_size(body.min + Vec2::new(pad, 0.0), Vec2::new(body.width() - 2.0 * pad, 60.0));
     let art_rect = Rect::from_min_size(head.min, Vec2::splat(56.0));
     if !big_cover_flying(ui, art_rect, 8) {
-        paint_art(app, ui, art_rect, t.image(300), 8, icon::MUSIC_NOTES);
+        paint_cover(app, ui, art_rect, t.image(300), 8);
     }
     let mut h = ui.new_child(UiBuilder::new().max_rect(Rect::from_min_max(head.min + Vec2::new(70.0, 6.0), head.max)).layout(Layout::top_down(Align::Min)));
     h.add(egui::Label::new(RichText::new(&t.name).font(theme::bold(18.0)).color(Color32::WHITE)).truncate());
@@ -1384,9 +1412,9 @@ fn player_column(app: &mut App, ui: &mut Ui, col: Rect, track: Option<&Track>) {
     if !big_cover_flying(ui, art_rect, radius) {
         for k in 0..6 {
             let f = k as f32;
-            ui.painter().rect_filled(art_rect.translate(Vec2::new(0.0, 14.0 + f * 2.0)).expand(f * 3.0), 18, Color32::from_black_alpha(14));
+            ui.painter().rect_filled(art_rect.translate(Vec2::new(0.0, 14.0 + f * 2.0)).expand(f * 3.0), if app.s.market.has(crate::market::Ext::Spin) { 255 } else { 18 }, Color32::from_black_alpha(14));
         }
-        paint_art(app, ui, art_rect, t.image(640), radius, icon::MUSIC_NOTES);
+        paint_cover(app, ui, art_rect, t.image(640), radius);
     }
 
     track_controls(app, ui, Rect::from_min_max(Pos2::new(art_rect.left(), art_rect.bottom() + 22.0), Pos2::new(art_rect.right(), col.bottom())), t, true);

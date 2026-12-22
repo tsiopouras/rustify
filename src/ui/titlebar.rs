@@ -68,6 +68,12 @@ fn bar(app: &mut App, ui: &mut Ui) {
         ui.painter().galley(pos, g, pal.text_faint);
     }
 
+    // The song title already fills a narrow window.
+    if app.s.market.has(crate::market::Ext::Clock) && rect.width() > 640.0 {
+        let now = chrono::Local::now().format("%H:%M").to_string();
+        ui.painter().text(Pos2::new(rect.right() - 46.0 * 3.0 - 12.0, rect.center().y), Align2::RIGHT_CENTER, now, theme::semibold(12.5), pal.text_dim);
+    }
+
     // Window buttons
     let w = 46.0;
     let close = Rect::from_min_size(Pos2::new(rect.right() - w, rect.top()), Vec2::new(w, rect.height()));

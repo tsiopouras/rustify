@@ -31,6 +31,7 @@ pub enum Route {
     Top,
     Stats,
     Smart(String),
+    Market,
     Shield,
     Settings,
     About,
@@ -123,8 +124,55 @@ pub enum Modal {
     Translate,
     /// A lyric card: the lines to pick from, the first one and how many.
     Card { all: Vec<String>, first: usize, count: usize, square: bool, drawn: Option<DrawnCard> },
+    /// Marketplace: loop, bookmarks, note and more for the song playing.
+    SongTools { uri: String, note: String },
+    /// A sentence turned into a playlist.
+    Phrase { text: String, job: Option<PhraseJob> },
+    Notices,
     /// Editing a theme: which one, and what it was before (None: it's new).
     Theme { index: usize, before: Option<crate::config::CustomTheme>, back_to: Option<usize>, code: String },
+}
+
+/// The songs (Free mode: with what plays them) and the words no song was found for.
+pub type PhraseSongs = (Vec<(Track, Option<FreeTrack>)>, Vec<String>);
+
+pub struct PhraseJob {
+    pub done: Arc<std::sync::atomic::AtomicUsize>,
+    pub words: usize,
+    pub job: Promise<Result<PhraseSongs, String>>,
+}
+
+/// What the marketplace keeps while running.
+#[derive(Default)]
+pub struct MarketRun {
+    /// The song the skip rules last looked at, and songs picked by hand (which always play).
+    seen: String,
+    picked: std::collections::VecDeque<String>,
+    picking: Option<Instant>,
+    skipped: u32,
+    tasted: bool,
+    cuts: Option<Promise<Result<Vec<(u64, u64)>, String>>>,
+    cut: Vec<u64>,
+    /// Loop a part: its start and end.
+    pub loop_a: Option<u64>,
+    pub loop_b: Option<u64>,
+    pub wiki: Option<(String, Promise<Result<Option<crate::market::Wiki>, String>>)>,
+    pub tab: usize,
+    pub set: usize,
+    pub link: String,
+    pub adding: Option<Promise<Result<crate::market::ThemeSet, String>>>,
+    pub added: Vec<crate::market::ThemeSet>,
+    pub found: Option<Promise<Result<Vec<crate::market::ThemeSet>, String>>>,
+    /// The dancing cat: how high it is, and the loudness it compares the beat with.
+    pub hop: f32,
+    pub hop_v: f32,
+    pub loud: f32,
+    /// The chasing cat: where, how far it has run, and since when it rests.
+    pub cat: Option<(egui::Pos2, f32, f64)>,
+    /// The player bar the dancing cat stands on.
+    pub perch: Option<egui::Rect>,
+    /// How far the record has turned.
+    pub turn: f32,
 }
 
 /// The card shown in the dialog: what it's of, the picture, and it on screen.
@@ -404,6 +452,8 @@ pub struct App {
     last_focus: Option<egui::Id>,
     paste_pending: Option<String>,
     typing_off_since: Option<Instant>,
+    /// Window, sidebar and side panel widths last frame, to tell a drag from a squeeze.
+    pub last_widths: [f32; 3],
     scroll_to_focus: bool,
     #[cfg_attr(target_os = "android", allow(dead_code))]
     hotkey_ids: Vec<(u32, Action)>,
@@ -460,6 +510,7 @@ pub struct App {
     pub mini_at: Instant,
     // Free mode
     pub local: LocalPlayer,
+    pub market: MarketRun,
     pub free_lib: FreeLibrary,
     /// Every free track the UI has seen, by URI (so lists of `Track`s can be played).
     pub free_tracks: HashMap<String, FreeTrack>,
@@ -573,6 +624,7 @@ impl App {
             last_focus: None,
             paste_pending: None,
             typing_off_since: None,
+            last_widths: [0.0; 3],
             scroll_to_focus: false,
             hotkey_ids: Vec::new(),
             hotkey_error: None,
@@ -608,6 +660,7 @@ impl App {
             startup_enabled: None,
             mini_at: Instant::now(),
             local: LocalPlayer::new(70),
+            market: MarketRun::default(),
             free_lib: FreeLibrary::load(),
             free_tracks: HashMap::new(),
             free_results: HashMap::new(),
@@ -619,6 +672,7 @@ impl App {
         };
         app.player.preferred_device = app.s.preferred_device.clone();
         app.local.set_volume(app.s.free_volume);
+        app.market_changed();
         let lib: Vec<FreeTrack> = app.free_lib.liked.iter().chain(app.free_lib.playlists.iter().flat_map(|p| p.tracks.iter())).cloned().collect();
         app.register_free(&lib);
         // Restore a saved session; the access token is refreshed lazily on first use.
@@ -1566,6 +1620,7 @@ impl App {
         if matches!(a, Action::Play(_) | Action::TogglePlay | Action::Next | Action::Prev | Action::SeekTo(_) | Action::Transfer(_)) {
             self.resume_watch = None;
         }
+        self.note_picks(&a);
         if self.free_mode() {
             if let Some(a) = self.run_free(ctx, a) {
                 self.run_shared(ctx, a);
@@ -2018,6 +2073,9 @@ impl App {
         self.local.recent = self.history.plays.iter().rev().take(60).map(|p| p.uri.clone()).collect();
         let shield = self.shield.clone();
         self.local.play_list(ctx, &shield, list, start, context);
+        if let Some(ms) = req.position_ms {
+            self.local.start_from(ms);
+        }
     }
 
     /// Free-mode actions. Returns the action back when it isn't mode-specific.
@@ -2349,7 +2407,141 @@ impl App {
     }
 
     /// Bookkeeping shared by both modes: lyrics, colours, artwork memory, search input, settings.
+    /// Settings of the marketplace changed: everything that follows them hears about it.
+    pub fn market_changed(&mut self) {
+        self.s.market.apply();
+        self.local.market = self.s.market.clone();
+        self.dirty = true;
+    }
+
+    /// A song the user picked by hand plays, whatever the skip rules say.
+    fn note_picks(&mut self, a: &Action) {
+        match a {
+            Action::Play(r) => {
+                self.market.skipped = 0;
+                let one = r.offset_uri.clone().or_else(|| (r.offset_position.is_none() && r.context_uri.is_none()).then(|| r.uris.first().cloned()).flatten());
+                match one {
+                    Some(u) => self.market.picked.push_back(u),
+                    None if r.offset_position.is_some() => self.market.picking = Some(Instant::now()),
+                    None => {}
+                }
+                self.market.seen.clear();
+            }
+            Action::AddToQueue(u, _) => self.market.picked.push_back(u.clone()),
+            Action::Prev => self.market.picking = Some(Instant::now()),
+            _ => {}
+        }
+        while self.market.picked.len() > 50 {
+            self.market.picked.pop_front();
+        }
+    }
+
+    /// Marketplace extensions that follow the music.
+    fn tick_market(&mut self, ctx: &egui::Context) {
+        let mut m = std::mem::take(&mut self.market);
+        self.follow_music(ctx, &mut m);
+        self.market = m;
+    }
+
+    fn follow_music(&mut self, ctx: &egui::Context, m: &mut MarketRun) {
+        use crate::market::Ext;
+        if self.s.market.count() == 0 || self.player.guessed_uri().is_some() {
+            return;
+        }
+        let Some(t) = self.player.item().filter(|t| !t.is_episode()).cloned() else { return };
+        if m.seen != t.uri {
+            m.seen = t.uri.clone();
+            (m.tasted, m.cuts, m.loop_a, m.loop_b) = (false, None, None, None);
+            m.cut.clear();
+            if m.picking.take().is_some_and(|at| at.elapsed() < Duration::from_secs(10)) {
+                m.picked.push_back(t.uri.clone());
+            }
+            match self.s.market.skips(&t).filter(|_| !m.picked.contains(&t.uri)) {
+                // (A whole list of songs to skip: stop after a while and just play.)
+                Some(why) if m.skipped < 20 => {
+                    m.skipped += 1;
+                    self.toast(format!("Skipped “{}”: {why}", t.name), ToastKind::Info);
+                    self.act(Action::Next);
+                    return;
+                }
+                _ => m.skipped = 0,
+            }
+            if self.s.market.has(Ext::Cuts)
+                && let Some(id) = t.uri.strip_prefix("youtube:track:")
+            {
+                let (shield, id) = (self.shield.clone(), id.to_string());
+                m.cuts = Some(spawn(ctx, move || crate::market::cuts(&shield, &id)));
+            }
+        }
+        if !self.player.is_playing() || self.player.seek_drag.is_some() || self.free_mode() && self.local.is_loading() {
+            return;
+        }
+        let (pos, dur) = (self.player.progress_ms(), self.player.duration_ms());
+        let wake = |at: u64| ctx.request_repaint_after(Duration::from_millis(at.saturating_sub(pos).max(20)));
+        if let (Some(a), Some(b)) = (m.loop_a, m.loop_b) {
+            // (Well past the end: the user went there on purpose.)
+            if pos >= b && pos < b + 4000 || pos + 700 >= dur && b + 700 >= dur {
+                self.act(Action::SeekTo(a));
+                return;
+            }
+            if pos < b {
+                wake(b);
+            }
+        }
+        if let Some(Ok(cuts)) = m.cuts.as_ref().and_then(|p| p.ready()) {
+            // Each part is skipped once; going back into it plays it.
+            m.cut.retain(|a| a + 300 < pos);
+            if let Some((a, b)) = cuts.iter().copied().find(|(a, b)| pos >= *a && pos + 300 < *b && !m.cut.contains(a)) {
+                m.cut.push(a);
+                let end = b + 1500 >= dur;
+                self.toast("Skipped a part that isn't music", ToastKind::Info);
+                self.act(if end { Action::Next } else { Action::SeekTo(b) });
+                return;
+            }
+            if let Some((a, _)) = cuts.iter().find(|(a, _)| *a > pos) {
+                wake(*a);
+            }
+        }
+        if self.s.market.has(Ext::SkipAfter) && !m.tasted {
+            let end = self.s.market.skip_after_s as u64 * 1000;
+            if pos >= end {
+                // (Far past it: the user jumped there to hear more.)
+                m.tasted = true;
+                if pos < end + 4000 && dur > end + 5000 {
+                    self.act(Action::Next);
+                }
+            } else {
+                wake(end);
+            }
+        }
+    }
+
+    /// Trash bin: this song (or everything by its artist) never plays again.
+    pub fn trash(&mut self, t: &Track, whole_artist: bool) {
+        let artist = t.artists.first().map(|a| a.name.clone()).unwrap_or_default();
+        self.toast(format!("{} won't play any more", if whole_artist { &artist } else { &t.name }), ToastKind::Success);
+        self.market.picked.retain(|u| *u != t.uri);
+        self.s.market.trash.push(crate::market::Banned { uri: t.uri.clone(), title: t.name.clone(), artist, whole_artist });
+        self.market_changed();
+        if self.player.item().is_some_and(|c| self.s.market.skips(c).is_some()) {
+            self.act(Action::Next);
+        }
+    }
+
+    /// Play a bookmarked moment.
+    pub fn open_bookmark(&mut self, b: &crate::market::Bookmark) {
+        if self.player.item().is_some_and(|t| t.uri == b.uri) {
+            self.act(Action::SeekTo(b.ms));
+        } else {
+            if let Some(s) = &b.song {
+                self.register_free(std::slice::from_ref(s));
+            }
+            self.act(Action::Play(PlayRequest { uris: vec![b.uri.clone()], position_ms: Some(b.ms), ..Default::default() }));
+        }
+    }
+
     fn tick_common(&mut self, ctx: &egui::Context) {
+        self.tick_market(ctx);
         self.tick_ytdlp_setup();
         // Lyrics: fetched only while a lyrics view is open (no listening data leaves otherwise).
         if self.lyrics_wanted && self.s.lyrics_enabled
@@ -2618,16 +2810,19 @@ impl App {
             }
         }
         // The Rewind story uses Space, the arrows and Esc itself.
-        if self.sp.is_none() || self.rewind.is_some() {
+        if (self.sp.is_none() && !self.free_mode()) || self.rewind.is_some() {
             return;
         }
-        let typing = ctx.egui_wants_keyboard_input();
+        // Only a text field takes the keys. A slider or button clicked before must not.
+        let typing = ctx.text_edit_focused();
         let cmd = Modifiers::COMMAND;
         let shift = Modifiers::SHIFT;
         let alt = Modifiers::ALT;
         let step = self.s.seek_step_secs as i64 * 1000;
         let vol = self.s.volume_step as i32;
         let mut acts = Vec::new();
+        let number_keys = self.s.market.has(crate::market::Ext::NumberKeys) && self.modal.is_none() && self.player.duration_ms() > 0;
+        let length = self.player.duration_ms();
         // egui's key matching ignores Shift, so the Shift variant must be checked first.
         let like_current = !typing && ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::L));
         ctx.input_mut(|i| {
@@ -2683,6 +2878,15 @@ impl App {
             if i.consume_key(shift, Key::ArrowLeft) {
                 acts.push(Action::SeekBy(-step));
             }
+            // (After Ctrl, Alt and Shift: matching ignores Shift. A dialog keeps its arrows.)
+            if self.modal.is_none() {
+                if i.consume_key(Modifiers::NONE, Key::ArrowRight) {
+                    acts.push(Action::SeekBy(step));
+                }
+                if i.consume_key(Modifiers::NONE, Key::ArrowLeft) {
+                    acts.push(Action::SeekBy(-step));
+                }
+            }
             if i.consume_key(cmd, Key::ArrowUp) {
                 acts.push(Action::VolumeBy(vol));
             }
@@ -2697,6 +2901,14 @@ impl App {
             }
             if i.consume_key(Modifiers::NONE, Key::Slash) {
                 acts.push(Action::Nav(Route::Search));
+            }
+            if number_keys {
+                let keys = [Key::Num0, Key::Num1, Key::Num2, Key::Num3, Key::Num4, Key::Num5, Key::Num6, Key::Num7, Key::Num8, Key::Num9];
+                for (n, k) in keys.into_iter().enumerate() {
+                    if i.consume_key(Modifiers::NONE, k) {
+                        acts.push(Action::SeekTo(length * n as u64 / 10));
+                    }
+                }
             }
             if i.consume_key(Modifiers::NONE, Key::L) {
                 acts.push(Action::ToggleSide(Side::Lyrics));

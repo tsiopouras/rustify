@@ -276,6 +276,8 @@ pub struct Settings {
     /// Themes the user made, and which one is on (instead of `theme` and `accent`).
     pub custom_themes: Vec<CustomTheme>,
     pub custom_theme: Option<usize>,
+    /// Marketplace: what's switched on, and what those things keep.
+    pub market: crate::market::Market,
     /// The whole app takes on the colours of the playing song's cover.
     pub cover_theme: bool,
     /// Set once the 1.0.2 default look (Graphite + Ocean blue) has been applied to older settings.
@@ -288,6 +290,8 @@ pub struct Settings {
     pub ambient_backdrop: bool,
     pub show_now_playing_panel: bool,
     pub sidebar_width: f32,
+    /// The Now Playing / Lyrics / Queue panel on the right.
+    pub side_panel_width: f32,
 
     // Library
     pub library_view: LibraryView,
@@ -380,6 +384,7 @@ impl Default for Settings {
             accent: AccentId::Ocean,
             custom_themes: Vec::new(),
             custom_theme: None,
+            market: Default::default(),
             cover_theme: false,
             look_v2: false,
             density: Density::Comfortable,
@@ -390,6 +395,7 @@ impl Default for Settings {
             ambient_backdrop: true,
             show_now_playing_panel: true,
             sidebar_width: 280.0,
+            side_panel_width: 340.0,
             library_view: LibraryView::Grid,
             library_sort: LibrarySort::Spotify,
             pinned: Vec::new(),
@@ -502,6 +508,7 @@ impl Settings {
         self.ui_scale = self.ui_scale.clamp(0.75, 1.6);
         self.lyrics_scale = self.lyrics_scale.clamp(0.7, 1.8);
         self.sidebar_width = self.sidebar_width.clamp(220.0, 420.0);
+        self.side_panel_width = self.side_panel_width.clamp(300.0, 640.0);
         self.seek_step_secs = self.seek_step_secs.clamp(5, 60);
         self.volume_step = self.volume_step.clamp(1, 20);
         self.recent_searches.truncate(12);

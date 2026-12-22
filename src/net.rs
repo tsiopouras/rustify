@@ -55,6 +55,8 @@ pub enum HostKind {
     Translation,
     /// Rustify's own website: is there a new version?
     Updates,
+    /// Marketplace: theme colours from GitHub, cut lists, artist texts. Only when used.
+    Marketplace,
     AdOrTracker,
     Unknown,
 }
@@ -68,6 +70,7 @@ impl HostKind {
             HostKind::Scrobbling => "Scrobbling",
             HostKind::Translation => "Translation",
             HostKind::Updates => "Rustify updates",
+            HostKind::Marketplace => "Marketplace",
             HostKind::FreeMusic => "Music services",
             HostKind::AdOrTracker => "Ads & tracking",
             HostKind::Unknown => "Other",
@@ -151,6 +154,7 @@ pub fn classify(host: &str) -> HostKind {
         "api.listenbrainz.org" | "ws.audioscrobbler.com" => HostKind::Scrobbling,
         "api.mymemory.translated.net" | "api-free.deepl.com" | "api.deepl.com" => HostKind::Translation,
         "getrustify.pages.dev" => HostKind::Updates,
+        "raw.githubusercontent.com" | "api.github.com" | "sponsor.ajay.app" | "en.wikipedia.org" => HostKind::Marketplace,
         h if h == "audius.co"
             || h.ends_with(".audius.co")
             || h == "api.deezer.com"
@@ -266,7 +270,7 @@ impl Shield {
             HostKind::Artwork => Ok(()),
             HostKind::Lyrics if !*self.lyrics_enabled.read() => Err("lyrics are off"),
             HostKind::Lyrics => Ok(()),
-            HostKind::FreeMusic | HostKind::Scrobbling | HostKind::Translation | HostKind::Updates => Ok(()),
+            HostKind::FreeMusic | HostKind::Scrobbling | HostKind::Translation | HostKind::Updates | HostKind::Marketplace => Ok(()),
             HostKind::Unknown if s.strict => Err("not needed by Rustify (strict mode)"),
             HostKind::Unknown => Ok(()),
         }

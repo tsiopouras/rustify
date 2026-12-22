@@ -1,6 +1,6 @@
 //! Playlist, album, Liked Songs, artist and podcast screens, plus the shared track table.
 
-use super::pages::{artist_entry, card_entry, liked_play_request};
+use super::pages::{artist_entry, card_entry, liked_play_request, liked_request};
 use super::shell::{liked_art, LibEntry};
 use super::widgets::*;
 use crate::api::*;
@@ -34,12 +34,11 @@ pub struct ListCtx {
     pub album: Option<Album>,
 }
 
-fn play_request(app: &App, ctx: &ListCtx, row: &Row) -> PlayRequest {
+fn play_request(app: &App, ctx: &ListCtx, rows: &[Row], at: usize) -> PlayRequest {
+    let row = &rows[at];
     if ctx.liked {
         let me = app.me().map(|m| m.id.clone()).unwrap_or_default();
-        let mut r = liked_play_request(app, &me, row.index);
-        r.offset_uri = Some(row.track.uri.clone());
-        return r;
+        return liked_request(&me, rows[at..].iter().take(200).map(|r| r.track.uri.clone()).collect());
     }
     if let Some(c) = &ctx.context_uri {
         return PlayRequest { context_uri: Some(c.clone()), offset_position: Some(row.index as u32), ..Default::default() };
@@ -134,7 +133,7 @@ pub fn track_table(app: &mut App, ui: &mut Ui, rows: &[Row], ctx: &ListCtx) -> b
             if is_current {
                 app.act(Action::TogglePlay);
             } else {
-                app.act(Action::Play(play_request(app, ctx, row)));
+                app.act(Action::Play(play_request(app, ctx, rows, i)));
             }
         }
         // Art + title + artists
@@ -242,7 +241,7 @@ pub fn track_table(app: &mut App, ui: &mut Ui, rows: &[Row], ctx: &ListCtx) -> b
             if unavailable {
                 app.toast("This song isn't available in your country.", ToastKind::Info);
             } else {
-                app.act(Action::Play(play_request(app, ctx, row)));
+                app.act(Action::Play(play_request(app, ctx, rows, i)));
             }
         }
         if unavailable && resp.hovered() {
@@ -280,6 +279,16 @@ pub fn track_menu(app: &mut App, ui: &mut Ui, t: &Track, ctx: Option<&ListCtx>) 
     if !t.is_episode() && menu_item(ui, icon::RADIO, "Start radio").clicked() {
         app.act(Action::StartRadio(Box::new(t.clone())));
         ui.close();
+    }
+    if !t.is_episode() && app.s.market.has(crate::market::Ext::Trash) {
+        if menu_item(ui, icon::PROHIBIT, "Never play this song").clicked() {
+            app.trash(t, false);
+            ui.close();
+        }
+        if t.artists.first().is_some_and(|a| !a.name.is_empty()) && menu_item(ui, icon::USER_MINUS, "Never play this artist").clicked() {
+            app.trash(t, true);
+            ui.close();
+        }
     }
     // Free mode: keep a streamed song for offline listening.
     if let Some(ft) = app.free_tracks.get(&t.uri).filter(|f| f.source != crate::free::Source::Local && !f.preview).cloned() {

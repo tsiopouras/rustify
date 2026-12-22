@@ -201,21 +201,25 @@ pub fn bar(ui: &mut Ui, pal: &Palette, id: Id, value: f32, width: f32, enabled: 
         out.committed = resp.interact_pointer_pos().map(pos_value);
     }
     let shown = out.dragging.unwrap_or(value).clamp(0.0, 1.0);
-    let thickness = 4.0 + 1.5 * h;
+    use std::sync::atomic::Ordering::Relaxed;
+    let cat = crate::market::CAT_BAR.load(Relaxed) && id != Id::unique("volume");
+    let thickness = if cat { 10.0 } else if crate::market::THICK_BARS.load(Relaxed) { 9.0 + h } else { 4.0 + 1.5 * h };
     let track = Rect::from_center_size(rect.center(), Vec2::new(rect.width(), thickness));
     let p = ui.painter();
     let r = CornerRadius::same((thickness / 2.0) as u8 + 1);
     p.rect_filled(track, r, with_alpha(pal.text, 0.18));
     let filled = Rect::from_min_max(track.min, Pos2::new(track.left() + track.width() * shown, track.bottom()));
-    if filled.width() > 0.5 {
+    if cat {
+        super::market::rainbow_cat(ui, track, filled.right());
+    } else if filled.width() > 0.5 {
         if h > 0.0 {
             p.rect_filled(filled, r, theme::lerp_color(pal.text, pal.accent, h));
         } else {
             p.rect_filled(filled, r, pal.text);
         }
     }
-    if h > 0.01 {
-        p.circle_filled(Pos2::new(filled.right(), track.center().y), 6.0 * h, pal.text);
+    if h > 0.01 && !cat {
+        p.circle_filled(Pos2::new(filled.right(), track.center().y), (6.0 * h).max(thickness * 0.7 * h), pal.text);
     }
     if enabled {
         resp.on_hover_cursor(CursorIcon::PointingHand);
@@ -250,6 +254,49 @@ pub fn paint_art(app: &mut App, ui: &Ui, rect: Rect, url: Option<&str>, radius: 
         }
         _ => theme::draw_art_placeholder(ui.painter(), rect, radius, &pal, placeholder),
     }
+}
+
+/// The playing song's cover: a record that turns while it plays, when that look is on.
+pub fn paint_cover(app: &mut App, ui: &Ui, rect: Rect, url: Option<&str>, radius: u8) {
+    if !app.s.market.has(crate::market::Ext::Spin) {
+        return paint_art(app, ui, rect, url, radius, icon::MUSIC_NOTES);
+    }
+    let r = rect.width() / 2.0;
+    let c = rect.center();
+    let pic = url.filter(|_| app.shield.settings.read().load_artwork).and_then(|u| {
+        app.art_seen.insert(u.to_string(), Instant::now());
+        match egui::Image::new(u).load_for_size(ui.ctx(), rect.size()) {
+            Ok(egui::load::TexturePoll::Ready { texture }) => Some(texture.id),
+            _ => None,
+        }
+    });
+    let Some(tex) = pic else {
+        return paint_art(app, ui, rect, url, r.min(255.0) as u8, icon::MUSIC_NOTES);
+    };
+    if app.player.is_playing() && app.s.animations && ui.input(|i| i.viewport().focused.unwrap_or(true)) {
+        app.wants_anim = true;
+    }
+    let p = ui.painter();
+    let white = Color32::WHITE;
+    let mut m = egui::Mesh::with_texture(tex);
+    m.vertices.push(egui::epaint::Vertex { pos: c, uv: Pos2::new(0.5, 0.5), color: white });
+    const N: u32 = 72;
+    for i in 0..=N {
+        let a = i as f32 / N as f32 * std::f32::consts::TAU;
+        let uv = Vec2::angled(a - app.market.turn) * 0.5;
+        m.vertices.push(egui::epaint::Vertex { pos: c + Vec2::angled(a) * (r - 0.5), uv: Pos2::new(0.5, 0.5) + uv, color: white });
+        if i > 0 {
+            m.add_triangle(0, i, i + 1);
+        }
+    }
+    p.add(m);
+    // A smooth edge, a few grooves and the hole.
+    p.circle_stroke(c, r - 0.5, egui::Stroke::new(1.5, Color32::from_black_alpha(150)));
+    for k in [0.94, 0.82, 0.7, 0.58] {
+        p.circle_stroke(c, r * k, egui::Stroke::new(1.0, Color32::from_black_alpha(28)));
+    }
+    p.circle_filled(c, r * 0.17, Color32::from_black_alpha(190));
+    p.circle_filled(c, r * 0.05, with_alpha(app.pal.text, 0.85));
 }
 
 pub struct CardOut {

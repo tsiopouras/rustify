@@ -72,7 +72,9 @@ pub fn home(app: &mut App, ui: &mut Ui) {
     ensure_home(app, ui.ctx());
     let pal = app.pal;
     app.page_tint = Some(app.tint);
-    let name = app.me().map(|m| m.name().split_whitespace().next().unwrap_or("").to_string()).unwrap_or_default();
+    let quiet = app.s.market.has(crate::market::Ext::QuietHome);
+    let hidden = app.s.market.has(crate::market::Ext::HideName);
+    let name = app.me().filter(|_| !hidden).map(|m| m.name().split_whitespace().next().unwrap_or("").to_string()).unwrap_or_default();
     ui.add_space(8.0);
     let hello = if name.is_empty() { greeting().to_string() } else { format!("{}, {name}", greeting()) };
     ui.label(RichText::new(hello).font(theme::black(32.0)).color(pal.text));
@@ -147,6 +149,7 @@ pub fn home(app: &mut App, ui: &mut Ui) {
 
     // Recently played tracks
     match app.store.recent.as_ref().map(|p| p.ready()) {
+        _ if quiet => {}
         Some(Some(Ok(recent))) => {
             let mut seen = std::collections::HashSet::new();
             let tracks: Vec<Track> = recent.items.iter().filter(|h| seen.insert(h.track.uri.clone())).map(|h| h.track.clone()).collect();
@@ -167,7 +170,7 @@ pub fn home(app: &mut App, ui: &mut Ui) {
 
     if let Some(Ok(top)) = app.store.top_tracks.get(&TimeRange::Short).and_then(|p| p.ready()) {
         let tracks = top.items.clone();
-        if !tracks.is_empty() {
+        if !tracks.is_empty() && !quiet {
             if section_title(ui, &pal, "On repeat", Some("Show all")) {
                 app.top_range = TimeRange::Short;
                 app.act(Action::Nav(Route::Top));
@@ -177,7 +180,7 @@ pub fn home(app: &mut App, ui: &mut Ui) {
     }
 
     if let Some(Ok(top)) = app.store.top_artists.get(&TimeRange::Short).and_then(|p| p.ready()) {
-        let artists: Vec<LibEntry> = top.items.iter().map(artist_entry).collect();
+        let artists: Vec<LibEntry> = top.items.iter().filter(|_| !quiet).map(artist_entry).collect();
         shelf(app, ui, "Your top artists", &artists, Some(Route::Top));
     }
 
@@ -328,6 +331,12 @@ pub fn liked_play_request(app: &App, me_id: &str, start: usize) -> PlayRequest {
         .as_ref()
         .map(|p| p.lock().items.iter().skip(start).take(200).filter_map(|i| i.track().map(|t| t.uri.clone())).collect())
         .unwrap_or_default();
+    liked_request(me_id, uris)
+}
+
+/// The same from songs already at hand. Rows in the Liked Songs table use this: the page
+/// holds the list while it draws, so asking for it again would wait forever.
+pub fn liked_request(me_id: &str, uris: Vec<String>) -> PlayRequest {
     let first = uris.first().cloned();
     let mut req = PlayRequest { context_uri: Some(format!("spotify:user:{me_id}:collection")), ..Default::default() };
     if let Some(f) = &first {

@@ -68,7 +68,7 @@ pub fn home(app: &mut App, ui: &mut Ui) {
     }
 
     // Trending full-length songs on Audius (when Audius is on).
-    if free::audius_on() {
+    if free::audius_on() && !app.s.market.has(crate::market::Ext::QuietHome) {
         if app.free_trending.is_none() {
             let shield = app.shield.clone();
             app.free_trending = Some(spawn(ui.ctx(), move || free::audius_trending(&shield)));

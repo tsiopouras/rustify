@@ -65,7 +65,7 @@ fn buttons(ui: &mut Ui, pal: &theme::Palette, primary: &str, enabled: bool, busy
 /// Returns false to close.
 fn body(app: &mut App, ui: &mut Ui, modal: &mut Modal) -> bool {
     let pal = app.pal;
-    if let Some(keep) = super::extras::body(app, ui, modal).or_else(|| shared_body(app, ui, modal)) {
+    if let Some(keep) = super::extras::body(app, ui, modal).or_else(|| super::market::body(app, ui, modal)).or_else(|| shared_body(app, ui, modal)) {
         return keep;
     }
     if app.free_mode() {
@@ -288,7 +288,7 @@ fn body(app: &mut App, ui: &mut Ui, modal: &mut Modal) -> bool {
             let rows = [
                 ("Space", "Play / pause"),
                 ("Ctrl →  /  Ctrl ←", "Next / previous"),
-                ("Shift →  /  Shift ←", "Seek forward / back"),
+                ("→  /  ←", "Forward / back in the song"),
                 ("Ctrl ↑  /  Ctrl ↓", "Volume up / down"),
                 ("M", "Mute / unmute"),
                 ("Ctrl S", "Shuffle"),
@@ -753,6 +753,8 @@ fn palette(app: &mut App, ui: &mut Ui, query: &mut String, selected: &mut usize)
         Entry { glyph: icon::HEART, label: "Liked Songs".into(), hint: "Playlist", action: Action::Nav(Route::Liked) },
         Entry { glyph: icon::CHART_BAR, label: "Your Top".into(), hint: "Page", action: Action::Nav(Route::Top) },
         Entry { glyph: icon::CHART_LINE_UP, label: "Stats".into(), hint: "Page", action: Action::Nav(Route::Stats) },
+        Entry { glyph: icon::STOREFRONT, label: "Marketplace".into(), hint: "Page", action: Action::Nav(Route::Market) },
+        Entry { glyph: icon::TEXT_AA, label: "Phrase to playlist".into(), hint: "Action", action: Action::OpenModal(|| Modal::Phrase { text: String::new(), job: None }) },
         Entry { glyph: icon::SHIELD_CHECK, label: "Shield".into(), hint: "Page", action: Action::Nav(Route::Shield) },
         Entry { glyph: icon::GEAR, label: "Settings".into(), hint: "Page", action: Action::Nav(Route::Settings) },
         Entry { glyph: icon::INFO, label: "About Rustify".into(), hint: "Page", action: Action::Nav(Route::About) },

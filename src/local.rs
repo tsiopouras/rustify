@@ -99,6 +99,8 @@ pub struct LocalPlayer {
     /// The next song, fetched early: YouTube songs take a while to arrive.
     preload: Option<(NextUp, FreeTrack, Promise<Loaded>)>,
     /// The previous song while it fades out.
+    /// Which songs to step over (trash bin, explicit, versions).
+    pub market: crate::market::Market,
     fading: Option<(rodio::Player, std::time::Instant)>,
 }
 
@@ -189,7 +191,17 @@ impl LocalPlayer {
             resume_at: None,
             preload: None,
             fading: None,
+            market: Default::default(),
         }
+    }
+
+    /// Where the next song in the list is, stepping over the ones that shouldn't play.
+    fn following(&self) -> Option<usize> {
+        let (p, n) = (self.pos?, self.order.len());
+        (1..=n).map(|k| p + k).take_while(|i| *i < n || self.repeat == Repeat::All).map(|i| i % n).find(|i| {
+            let t = &self.list[self.order[*i]];
+            self.market.skip_reason(&t.uri(), &t.title, &t.artist, t.explicit).is_none()
+        })
     }
 
     fn fetch(shield: &Arc<Shield>, ctx: &egui::Context, t: FreeTrack, level: bool) -> Promise<Loaded> {
@@ -265,9 +277,7 @@ impl LocalPlayer {
         if let Some(t) = self.up_next.first() {
             return Some((NextUp::Queued, t.clone()));
         }
-        let p = self.pos?;
-        let n = self.order.len();
-        let np = if p + 1 < n { p + 1 } else if self.repeat == Repeat::All && n > 0 { 0 } else { return None };
+        let np = self.following()?;
         Some((NextUp::At(np), self.list[self.order[np]].clone()))
     }
 
@@ -377,6 +387,18 @@ impl LocalPlayer {
         self.wants_play && self.current.is_some()
     }
 
+    /// How long the rest of the queue takes, and how many songs that is.
+    pub fn time_left(&self) -> (usize, u64) {
+        let rest = self.pos.map_or(&[][..], |p| self.order.get(p + 1..).unwrap_or(&[]));
+        let all = self.up_next.iter().chain(rest.iter().filter_map(|i| self.list.get(*i)));
+        all.fold((0, 0), |(n, ms), t| (n + 1, ms + t.duration_ms))
+    }
+
+    /// Start the song being loaded (or the next one that is) from here.
+    pub fn start_from(&mut self, ms: u64) {
+        self.resume_at = Some(ms);
+    }
+
     fn make_order(&mut self, start: usize) {
         self.order = (0..self.list.len()).collect();
         if self.shuffle && self.list.len() > 1 {
@@ -449,12 +471,11 @@ impl LocalPlayer {
             self.start(ctx, shield, t);
             return;
         }
-        let Some(p) = self.pos else { return };
-        let n = self.order.len();
-        if p + 1 < n {
-            self.pos = Some(p + 1);
-        } else if self.repeat == Repeat::All && n > 0 {
-            self.pos = Some(0);
+        if self.pos.is_none() {
+            return;
+        }
+        if let Some(p) = self.following() {
+            self.pos = Some(p);
         } else {
             // End of the list.
             if let Some(pl) = &self.player {

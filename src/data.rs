@@ -98,6 +98,10 @@ impl<T: DeserializeOwned + Send + 'static> Pager<T> {
 
 impl<T> Pager<T> {
     pub fn lock(&self) -> MutexGuard<'_, PagerState<T>> {
+        // Asking twice on one thread freezes the app: in testing, fail loudly instead.
+        #[cfg(debug_assertions)]
+        return self.inner.try_lock_for(Duration::from_secs(5)).expect("a list was locked twice");
+        #[cfg(not(debug_assertions))]
         self.inner.lock()
     }
     pub fn is_loading(&self) -> bool {

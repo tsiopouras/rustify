@@ -10,7 +10,7 @@ use crate::theme::{self, with_alpha, Palette};
 use eframe::egui::{self, Align, Align2, CursorIcon, Frame, Layout, Margin, Pos2, Rect, RichText, Sense, Ui, Vec2};
 use egui_phosphor::regular as icon;
 
-fn page_title(ui: &mut Ui, pal: &Palette, title: &str, sub: &str) {
+pub fn page_title(ui: &mut Ui, pal: &Palette, title: &str, sub: &str) {
     ui.add_space(6.0);
     ui.label(RichText::new(title).font(theme::black(32.0)).color(pal.text));
     if !sub.is_empty() {
@@ -19,7 +19,7 @@ fn page_title(ui: &mut Ui, pal: &Palette, title: &str, sub: &str) {
     ui.add_space(10.0);
 }
 
-fn section(ui: &mut Ui, pal: &Palette, glyph: &str, title: &str, body: impl FnOnce(&mut Ui)) {
+pub fn section(ui: &mut Ui, pal: &Palette, glyph: &str, title: &str, body: impl FnOnce(&mut Ui)) {
     ui.add_space(14.0);
     // Exactly the page's width: anything too wide inside is clipped here rather than widening
     // the page (egui grows a parent to fit its widest child, which on a phone pushes every
@@ -121,7 +121,7 @@ pub fn settings(app: &mut App, ui: &mut Ui) {
     if app.phone {
         // Pages the phone's tabs don't have.
         ui.horizontal_wrapped(|ui| {
-            for (label, route) in [("Your Top", Route::Top), ("Rustify Shield", Route::Shield), ("About Rustify", Route::About)] {
+            for (label, route) in [("Your Top", Route::Top), ("Marketplace", Route::Market), ("Rustify Shield", Route::Shield), ("About Rustify", Route::About)] {
                 if pill(ui, &pal, label, false).clicked() {
                     app.act(Action::Nav(route));
                 }
@@ -313,7 +313,7 @@ pub fn settings(app: &mut App, ui: &mut Ui) {
     if app.sp.is_some() {
     // Account
         section(ui, &pal, icon::USER_CIRCLE, "Spotify account", |ui| {
-            let name = app.me().map(|m| m.name().to_string()).unwrap_or_else(|| "Loading…".into());
+            let name = if app.s.market.has(crate::market::Ext::HideName) { "Hidden".into() } else { app.me().map(|m| m.name().to_string()).unwrap_or_else(|| "Loading…".into()) };
             let img = app.me().and_then(|m| crate::api::pick_image(&m.images, 64).map(str::to_owned));
             // A phone: the buttons go under the name.
             let phone = ui.available_width() < 480.0;

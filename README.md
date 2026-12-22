@@ -92,6 +92,10 @@ Rustify is a music player for your **real Spotify account**, for **Windows, macO
   - **Fix it**: checks your internet, sound, Spotify, Audius, YouTube and lyrics, and repairs what it can.
   - **Library backups** every day, with one-click restore.
   - **Problem reports** you can read before sending. Nothing is sent by itself.
+- **Marketplace**: the most popular [Spicetify](https://spicetify.app) extensions, themes and looks, rebuilt in Rust. (The originals are scripts that only run inside Spotify's own app.)
+  - **13 extensions**: Cut skipper (jumps over sponsor messages in YouTube uploads, with [SponsorBlock](https://sponsor.ajay.app)), Trash bin, Skip explicit, Skip versions, Loop a part, Bookmarks, About the artist, Song notes, Number keys, Queue time, Clock, Phrase to playlist and Taster.
+  - **126 colour schemes from 17 themes**, such as Dribbblish, Sleek, Catppuccin, Nord and Comfy, plus any Spicetify theme on GitHub by link or search.
+  - **10 looks**: dancing cat, chasing cat, rainbow cat progress bar, spinning record, floating player, thick bars, dark lyrics and more.
 - **Quick jump (Ctrl K)**, keyboard shortcuts (press `?`), and remembered preferences and window position.
 
 ## Getting started
@@ -146,6 +150,7 @@ Rustify uses only official, documented services, so some things are outside its 
 - **Ads:** playback control requires Premium, and Premium has no ads. Rustify doesn't modify Spotify's apps.
 - **Lyrics** come from [LRCLIB](https://lrclib.net), an open community database. Spotify's own lyrics are only available to Spotify's apps. Many songs there have exact word timings: those light up word by word as they're sung, and long notes glow while they're held. For songs that only have line timings the sweep inside a line is an estimate, and no note is shown as held. If the only lyrics are for a different version of the song (a longer music video, say), they're shown without timing rather than out of sync.
 - **Translation** sends the lyrics' text (not the song or who you are) to [MyMemory](https://mymemory.translated.net), which has a daily limit, or to DeepL with your own key. It's off until you choose a language, and machine translations of songs can be clumsy. Japanese readings come from a dictionary, so names and unusual words can be wrong.
+- **Marketplace** features ask other services only while they're on: Cut skipper sends SponsorBlock the first characters of a scrambled video id, never the video itself; About the artist sends the artist's name to Wikipedia; theme search asks GitHub.
 - **Gapless** and equalizer-style effects apply to what Rustify plays itself, not to Spotify's own player.
 - **Free mode** plays what Audius hosts: millions of full songs, mostly by independent artists. Songs Audius doesn't have are listed as "not found", never swapped for previews.
 - **Importing:**
@@ -160,7 +165,7 @@ Rustify uses only official, documented services, so some things are outside its 
 |---|---|
 | Space | Play / pause |
 | Ctrl → / Ctrl ← | Next / previous |
-| Shift → / Shift ← | Seek |
+| → / ← (or with Shift) | Forward / back in the song |
 | Ctrl ↑ / Ctrl ↓, M | Volume, mute |
 | Ctrl S / Ctrl R | Shuffle / repeat |
 | Ctrl Shift L | Like the current song |

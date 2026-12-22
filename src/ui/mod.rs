@@ -1,6 +1,7 @@
 pub mod collection;
 pub mod extras;
 pub mod freeui;
+pub mod market;
 pub mod modals;
 pub mod nowplaying;
 pub mod onboarding;
