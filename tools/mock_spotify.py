@@ -301,6 +301,9 @@ class H(BaseHTTPRequestHandler):
                 state["context"] = data["context_uri"]; state["started"] = time.time()
                 if data.get("offset", {}).get("uri"):  # like Spotify: start at that song
                     state["track"] = int(data["offset"]["uri"][-3:])
+                elif "position" in data.get("offset", {}):
+                    pl = next((x for x in playlists if x["uri"] == data["context_uri"]), None)
+                    if pl: state["track"] = int(pl["_items"][data["offset"]["position"]]["uri"][-3:])
             else:
                 state["started"] = time.time() - state["paused_at"]
             if "position_ms" in data and ("uris" in data or "context_uri" in data):

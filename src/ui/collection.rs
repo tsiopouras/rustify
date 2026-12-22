@@ -133,7 +133,7 @@ pub fn track_table(app: &mut App, ui: &mut Ui, rows: &[Row], ctx: &ListCtx) -> b
             if is_current {
                 app.act(Action::TogglePlay);
             } else {
-                app.act(Action::Play(play_request(app, ctx, rows, i)));
+                play_row(app, ctx, rows, i);
             }
         }
         // Art + title + artists
@@ -168,11 +168,11 @@ pub fn track_table(app: &mut App, ui: &mut Ui, rows: &[Row], ctx: &ListCtx) -> b
                 }
                 if t.artists.is_empty() {
                     let sub = if t.is_episode() && !t.release_date.is_empty() { format!("{} • {}", t.artist_line(), t.release_date) } else { t.artist_line() };
-                    ui.add(egui::Label::new(RichText::new(sub).font(theme::regular(13.0)).color(pal.text_dim)).truncate());
+                    ui.add(egui::Label::new(RichText::new(sub).font(theme::regular(13.0)).color(pal.text_dim)).truncate().selectable(false));
                 }
                 for (k, a) in t.artists.iter().enumerate() {
                     if k > 0 {
-                        ui.label(RichText::new(", ").font(theme::regular(13.0)).color(pal.text_dim));
+                        ui.add(egui::Label::new(RichText::new(", ").font(theme::regular(13.0)).color(pal.text_dim)).selectable(false));
                     }
                     let col = theme::lerp_color(pal.text_dim, pal.text, hover * 0.4);
                     if a.id.is_empty() {
@@ -191,7 +191,7 @@ pub fn track_table(app: &mut App, ui: &mut Ui, rows: &[Row], ctx: &ListCtx) -> b
             let mut ac = c.new_child(UiBuilder::new().max_rect(arect).layout(Layout::left_to_right(Align::Center)));
             let album = t.album.as_ref().or(ctx.album.as_ref());
             if let Some(a) = album.filter(|a| a.id.is_empty()) {
-                ac.add(egui::Label::new(RichText::new(&a.name).font(theme::regular(13.5)).color(pal.text_dim)).truncate());
+                ac.add(egui::Label::new(RichText::new(&a.name).font(theme::regular(13.5)).color(pal.text_dim)).truncate().selectable(false));
             } else if let Some(a) = album {
                 if link_label(&mut ac, &pal, &a.name, theme::regular(13.5), pal.text_dim).clicked() {
                     app.act(Action::Nav(Route::Album(a.id.clone())));
@@ -236,12 +236,15 @@ pub fn track_table(app: &mut App, ui: &mut Ui, rows: &[Row], ctx: &ListCtx) -> b
             let t2 = with_album(t, ctx);
             egui::Popup::menu(&mresp).show(|ui| track_menu(app, ui, &t2, Some(ctx)));
         }
-        if resp.double_clicked() {
+        // One click plays. (The second click of a double-click must not start it over.)
+        if resp.clicked() && !resp.double_clicked() && !resp.triple_clicked() {
             engaged = true;
             if unavailable {
                 app.toast("This song isn't available in your country.", ToastKind::Info);
-            } else {
-                app.act(Action::Play(play_request(app, ctx, rows, i)));
+            } else if !is_current {
+                play_row(app, ctx, rows, i);
+            } else if !app.player.shown_playing() {
+                app.act(Action::TogglePlay);
             }
         }
         if unavailable && resp.hovered() {
@@ -251,6 +254,14 @@ pub fn track_table(app: &mut App, ui: &mut Ui, rows: &[Row], ctx: &ListCtx) -> b
         resp.context_menu(|ui| track_menu(app, ui, &t2, Some(ctx)));
     }
     engaged
+}
+
+/// Play a row, showing it as the current song straight away.
+fn play_row(app: &mut App, ctx: &ListCtx, rows: &[Row], i: usize) {
+    if !app.free_mode() {
+        app.player.clicked = Some(with_album(rows[i].track, ctx));
+    }
+    app.act(Action::Play(play_request(app, ctx, rows, i)));
 }
 
 fn with_album(t: &Track, ctx: &ListCtx) -> Track {
@@ -1113,9 +1124,13 @@ fn episode_row(app: &mut App, ui: &mut Ui, ep: &Track, show: &ShowRef, index: us
         let f = rp.resume_position_ms as f32 / ep.duration_ms.max(1) as f32;
         ui.painter().rect_filled(Rect::from_min_size(bar.min, Vec2::new(bar.width() * f, 4.0)), 2, pal.text);
     }
-    if presp.clicked() || resp.double_clicked() {
+    let row_click = resp.clicked() && !resp.double_clicked() && !resp.triple_clicked();
+    if presp.clicked() || row_click {
         if current {
-            app.act(Action::TogglePlay);
+            // The button pauses; the rest of the row only ever starts it.
+            if presp.clicked() || !app.player.shown_playing() {
+                app.act(Action::TogglePlay);
+            }
         } else {
             app.act(Action::Play(PlayRequest { context_uri: Some(show.uri.clone()), offset_uri: Some(ep.uri.clone()), ..Default::default() }));
         }

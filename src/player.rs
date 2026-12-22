@@ -69,6 +69,8 @@ pub struct Player {
     cmd_done: Option<Instant>,
     /// After a track change was requested: poll quickly until Spotify reports it (deadline, uri before).
     burst: Option<(Instant, String)>,
+    /// The song just clicked in a list: shown at once when its play request goes out.
+    pub clicked: Option<Track>,
     /// The track a skip is going to, shown until Spotify confirms it (or 5 s pass).
     optimistic: Option<(Track, Instant)>,
     seen_uri: String,
@@ -119,6 +121,7 @@ impl Default for Player {
             poll_sent: now,
             cmd_done: None,
             burst: None,
+            clicked: None,
             optimistic: None,
             seen_uri: String::new(),
             seen_reported: String::new(),
@@ -486,7 +489,13 @@ impl Player {
     pub fn play(&mut self, sp: &Arc<Spotify>, ctx: &egui::Context, req: PlayRequest) {
         let preferred = self.preferred_device.clone();
         if req.context_uri.is_some() || !req.uris.is_empty() {
-            self.expect_track(None);
+            let clicked = self.clicked.take();
+            self.expect_track(clicked);
+            // A song that was just picked always plays, even right after a pause.
+            self.want_playing = Some(true);
+            self.want_since = Instant::now();
+            // A pause still on its way could land last: then ask to play once more.
+            self.last_sent = if self.pending(CmdKind::Pause) { None } else { Some(true) };
         }
         // Play here (this PC, or the device chosen in the device picker) unless already there.
         let at_home = self.device().is_some_and(|d| d.is_active && is_home(d, preferred.as_deref()));

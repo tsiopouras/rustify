@@ -169,7 +169,7 @@ fn now_playing_card(app: &mut App, ui: &mut Ui) {
                     });
                 });
                 ui.add_space(6.0);
-                mini_track(app, ui, &next);
+                mini_track(app, ui, &next, Some(0));
             });
         }
 }
@@ -331,7 +331,8 @@ pub fn audio_quality_card(app: &mut App, ui: &mut Ui) {
     });
 }
 
-fn mini_track(app: &mut App, ui: &mut Ui, t: &Track) {
+/// `place`: where it is in "Next up" (a click plays it), or None for the song playing now.
+fn mini_track(app: &mut App, ui: &mut Ui, t: &Track, place: Option<usize>) {
     let pal = app.pal;
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 52.0), Sense::click());
     let hover = anim(ui, resp.id.with("h"), resp.hovered());
@@ -346,6 +347,14 @@ fn mini_track(app: &mut App, ui: &mut Ui, t: &Track) {
     let a = t.artist_line();
     let g = truncate_galley(ui, &a, theme::regular(12.5), pal.text_dim, w, &p.layout_no_wrap(a.clone(), theme::regular(12.5), pal.text_dim));
     p.galley(Pos2::new(x, rect.top() + 28.0), g, pal.text_dim);
+    if resp.clicked() && !resp.double_clicked() && !resp.triple_clicked() {
+        match place {
+            Some(i) => app.act(Action::JumpTo(i, Box::new(t.clone()))),
+            None if !app.player.shown_playing() => app.act(Action::TogglePlay),
+            None => {}
+        }
+    }
+    let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
     let t2 = t.clone();
     resp.context_menu(|ui| super::collection::track_menu(app, ui, &t2, None));
 }
@@ -364,7 +373,7 @@ fn queue_view(app: &mut App, ui: &mut Ui) {
         ui.label(RichText::new("Now playing").font(theme::bold(15.0)).color(pal.text));
         ui.add_space(4.0);
         match app.local.current().map(|t| t.to_track()) {
-            Some(t) => mini_track(app, ui, &t),
+            Some(t) => mini_track(app, ui, &t, None),
             None => {
                 ui.label(RichText::new("Nothing playing").color(pal.text_dim));
             }
@@ -382,7 +391,7 @@ fn queue_view(app: &mut App, ui: &mut Ui) {
         }
         for (i, t) in next.iter().enumerate() {
             let t = t.to_track();
-            ui.push_id(i, |ui| mini_track(app, ui, &t));
+            ui.push_id(i, |ui| mini_track(app, ui, &t, Some(i)));
         }
         return;
     }
@@ -394,7 +403,7 @@ fn queue_view(app: &mut App, ui: &mut Ui) {
             match q.currently_playing.as_ref().or(app.player.item()) {
                 Some(t) => {
                     let t = t.clone();
-                    mini_track(app, ui, &t);
+                    mini_track(app, ui, &t, None);
                 }
                 None => {
                     ui.label(RichText::new("Nothing playing").color(pal.text_dim));
@@ -419,7 +428,7 @@ fn queue_view(app: &mut App, ui: &mut Ui) {
             }
             for (i, t) in q.queue.iter().enumerate() {
                 let t = t.clone();
-                ui.push_id(i, |ui| mini_track(app, ui, &t));
+                ui.push_id(i, |ui| mini_track(app, ui, &t, Some(i)));
             }
             ui.add_space(10.0);
             ui.add(egui::Label::new(RichText::new(format!("{}  Spotify's API lets apps add to the queue but not reorder or remove items.", icon::INFO)).small().color(pal.text_faint)).wrap());

@@ -489,6 +489,22 @@ impl LocalPlayer {
         self.start(ctx, shield, t);
     }
 
+    /// Jump to a song in the queue, as numbered in `queue_view`. Songs before it are skipped,
+    /// but songs queued by hand stay queued when jumping past them into the list.
+    pub fn jump(&mut self, ctx: &egui::Context, shield: &Arc<Shield>, i: usize) {
+        let t = if i < self.up_next.len() {
+            self.up_next.drain(..i);
+            self.up_next.remove(0)
+        } else {
+            let Some(p) = self.pos.map(|p| p + 1 + i - self.up_next.len()) else { return };
+            let Some(t) = self.order.get(p).and_then(|&x| self.list.get(x)).cloned() else { return };
+            self.pos = Some(p);
+            t
+        };
+        self.skipped = 0;
+        self.start(ctx, shield, t);
+    }
+
     pub fn prev(&mut self, ctx: &egui::Context, shield: &Arc<Shield>) {
         if self.progress_ms() > 3500 {
             self.seek(0);

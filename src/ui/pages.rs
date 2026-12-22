@@ -346,23 +346,29 @@ pub fn liked_request(me_id: &str, uris: Vec<String>) -> PlayRequest {
     req
 }
 
+/// A song shown as a card: its button plays and pauses, a click anywhere else always plays it.
+fn song_click(app: &mut App, t: &Track, button: bool, open: bool, current: bool, play: impl FnOnce() -> PlayRequest) {
+    if current && (button || (open && !app.player.shown_playing())) {
+        app.act(Action::TogglePlay);
+    } else if !current && (button || open) {
+        if !app.free_mode() {
+            app.player.clicked = Some(t.clone());
+        }
+        app.act(Action::Play(play()));
+    }
+}
+
 /// A row of track cards (album art + title), playing the list from the clicked track.
 fn track_cards(app: &mut App, ui: &mut Ui, tracks: &[Track], key: &str) {
     let n = shelf_count(ui, 168.0).min(tracks.len());
     let uris: Vec<String> = tracks.iter().map(|t| t.uri.clone()).collect();
     grid(ui, n, 168.0, |ui, i, w| {
         let t = &tracks[i];
-        let playing = app.player.is_playing() && app.player.current_uri() == t.uri;
+        let current = app.player.current_uri() == t.uri;
+        let playing = app.player.is_playing() && current;
         let out = card(app, ui, Id::unique((key, i, &t.uri)), t.image(300), &t.name, &t.artist_line(), false, w, playing);
-        if out.play || out.open {
-            if playing {
-                app.act(Action::TogglePlay);
-            } else if out.play {
-                app.act(Action::Play(PlayRequest::tracks(uris.clone(), i)));
-            } else if let Some(a) = t.album.as_ref().filter(|a| !a.id.is_empty()) {
-                app.act(Action::Nav(Route::Album(a.id.clone())));
-            }
-        }
+        let again = out.response.double_clicked() || out.response.triple_clicked();
+        song_click(app, t, out.play, out.open && !again, current, || PlayRequest::tracks(uris.clone(), i));
         let t2 = t.clone();
         out.response.context_menu(|ui| super::collection::track_menu(app, ui, &t2, None));
     });
@@ -644,7 +650,7 @@ fn top_result(app: &mut App, ui: &mut Ui, tracks: &[Track], artists: &[LibEntry]
         title = t.name.clone();
         sub = format!("Song • {}", t.artist_line());
         uri = t.uri.clone();
-        route = t.album.as_ref().filter(|a| !a.id.is_empty()).map(|a| Route::Album(a.id.clone()));
+        route = None;
         play = PlayRequest::tracks(vec![t.uri.clone()], 0);
     } else {
         return false;
@@ -659,6 +665,12 @@ fn top_result(app: &mut App, ui: &mut Ui, tracks: &[Track], artists: &[LibEntry]
     let mut c = ui.new_child(egui::UiBuilder::new().max_rect(prect));
     c.set_opacity(hover.max(if playing { 1.0 } else { 0.0 }));
     paint_play_button(&c, &pal, prect, &presp, playing, false);
+    if let (None, Some(t)) = (&route, tracks.first()) {
+        let open = resp.clicked() && !resp.double_clicked() && !resp.triple_clicked();
+        song_click(app, t, presp.clicked(), open, app.player.current_uri() == uri, || play);
+        resp.on_hover_cursor(CursorIcon::PointingHand);
+        return presp.clicked() || open;
+    }
     if presp.clicked() {
         app.act(if playing { Action::TogglePlay } else { Action::Play(play) });
         return true;

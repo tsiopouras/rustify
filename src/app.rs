@@ -289,6 +289,8 @@ pub enum Action {
     TogglePlay,
     Next,
     Prev,
+    /// Jump to a song in the queue: its place in "Next up".
+    JumpTo(usize, Box<Track>),
     SeekTo(u64),
     SeekBy(i64),
     VolumeBy(i32),
@@ -1617,7 +1619,7 @@ impl App {
 
     fn run(&mut self, ctx: &egui::Context, a: Action) {
         // The user took over: a start-up resume must not fight them.
-        if matches!(a, Action::Play(_) | Action::TogglePlay | Action::Next | Action::Prev | Action::SeekTo(_) | Action::Transfer(_)) {
+        if matches!(a, Action::Play(_) | Action::TogglePlay | Action::Next | Action::Prev | Action::JumpTo(..) | Action::SeekTo(_) | Action::Transfer(_)) {
             self.resume_watch = None;
         }
         self.note_picks(&a);
@@ -1646,6 +1648,11 @@ impl App {
                     self.player.expect_track(next);
                     self.player.command(&sp, ctx, CmdKind::Next, "Couldn't skip", |sp| sp.next());
                 }
+            }
+            Action::JumpTo(i, t) => {
+                self.player.expect_track(Some(*t));
+                // Spotify has no "jump to": skip until it's there.
+                self.player.command(&sp, ctx, CmdKind::Next, "Couldn't play that song", move |sp| (0..=i).try_for_each(|_| sp.next()));
             }
             Action::Prev => {
                 // Like every player: restart the track unless we're near its start.
@@ -2084,6 +2091,7 @@ impl App {
         match a {
             Action::Play(req) => self.play_free(ctx, req),
             Action::TogglePlay => self.local.toggle(ctx, &shield),
+            Action::JumpTo(i, _) => self.local.jump(ctx, &shield, i),
             Action::Next => self.local.next(ctx, &shield, false),
             Action::Prev => self.local.prev(ctx, &shield),
             Action::SeekTo(ms) => self.local.seek(ms),
@@ -2428,6 +2436,7 @@ impl App {
                 self.market.seen.clear();
             }
             Action::AddToQueue(u, _) => self.market.picked.push_back(u.clone()),
+            Action::JumpTo(_, t) => self.market.picked.push_back(t.uri.clone()),
             Action::Prev => self.market.picking = Some(Instant::now()),
             _ => {}
         }
