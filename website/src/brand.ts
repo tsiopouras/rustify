@@ -1,12 +1,12 @@
 // Everything the page says about the app, in one place.
 export const VERSION = '1.4.0'
-export const EXE_SIZE = '19.7 MB'
-export const APK_SIZE = '8.5 MB'
+export const EXE_SIZE = '20.1 MB'
+export const APK_SIZE = '8.7 MB'
 // Served by this site; copy the release builds to public/ before deploying (see README).
 export const DOWNLOAD_URL = '/Rustify.exe'
 export const APK_URL = '/Rustify.apk'
 export const LINUX_URL = '/Rustify-linux-x86_64.tar.gz'
-export const LINUX_SIZE = '11.3 MB'
+export const LINUX_SIZE = '11.4 MB'
 // The Mac app is built on GitHub's Macs for each release (see .github/workflows/build.yml).
 export const MAC_URL = 'https://github.com/tsiopouras/rustify/releases/latest/download/Rustify-macOS.zip'
 export const GITHUB_URL = 'https://github.com/tsiopouras/rustify'
