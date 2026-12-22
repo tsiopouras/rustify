@@ -23,6 +23,7 @@ mod taskbar;
 mod theme;
 mod ui;
 mod webplayer;
+mod ytdlp;
 #[cfg(all(windows, target_env = "gnu"))]
 mod webview2_loader;
 

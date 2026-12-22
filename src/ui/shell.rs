@@ -1285,7 +1285,7 @@ pub fn mini_player(app: &mut App, ui: &mut Ui) {
     if let Some(t) = track.as_ref().filter(|t| !t.is_episode() && !t.preview && app.s.lyrics_enabled) {
         app.lyrics_wanted = true;
         if let Some(Some(Ok(crate::lyrics::Lyrics::Synced(lines)))) = app.lyrics.as_ref().filter(|(id, _)| *id == t.uri).map(|(_, p)| p.ready()) {
-            let pos = (app.player.progress_ms() as i64 + app.s.lyrics_offset_ms + 150).max(0) as u64;
+            let pos = crate::ui::nowplaying::lyric_pos(app);
             let cur = crate::lyrics::current_line(lines, pos);
             let text_of = |i: Option<usize>| match i {
                 Some(i) if !lines[i].text.trim().is_empty() => lines[i].text.clone(),

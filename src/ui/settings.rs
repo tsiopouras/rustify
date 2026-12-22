@@ -236,7 +236,7 @@ pub fn settings(app: &mut App, ui: &mut Ui) {
         let status = match (&app.ytdlp_found, app.s.youtube_bridge) {
             (_, false) => "Off.".to_string(),
             (Some(p), true) => format!("On, using {}.", p.display()),
-            (None, true) => "yt-dlp wasn't found. Download yt-dlp.exe and put it next to Rustify.exe, or enter its path below.".to_string(),
+            (None, true) => "Press “Set up” below to finish.".to_string(),
         };
         let desc = format!(
             "Free mode: search and play songs from YouTube, and import YouTube / YouTube Music playlists as they are. Uses your own copy of yt-dlp, which runs outside Shield. For personal use; YouTube's terms don't allow downloading. {status}"
@@ -251,10 +251,21 @@ pub fn settings(app: &mut App, ui: &mut Ui) {
             let buf_id = egui::Id::unique("ytdlp_path_edit");
             let mut path = ui.ctx().data(|d| d.get_temp::<String>(buf_id)).unwrap_or_else(|| app.s.ytdlp_path.clone());
             let mut changed = false;
-            row(ui, &pal, "yt-dlp location", "Leave empty to use yt-dlp next to Rustify.exe or on PATH.", |ui| {
-                if pill(ui, &pal, "Get yt-dlp", false).clicked() {
-                    app.act(Action::OpenExternal("https://github.com/yt-dlp/yt-dlp/releases/latest".into()));
+            let helper = crate::ytdlp::has_deno();
+            let setup = match (&app.ytdlp_found, helper) {
+                (None, _) => "Downloads yt-dlp and Deno, the helper YouTube needs, from their official GitHub pages (about 65 MB). After that Rustify keeps yt-dlp up to date.",
+                (Some(_), false) => "Deno, the helper YouTube now needs, is missing: many songs will fail with a “format” error. Set up gets it and the newest yt-dlp from their official GitHub pages (about 65 MB).",
+                (Some(_), true) => "Ready. If songs stop playing, update: YouTube changes often.",
+            };
+            let busy = app.ytdlp_setup.as_ref().is_some_and(|(asked, _)| *asked);
+            row(ui, &pal, "Set up YouTube", setup, |ui| {
+                let label = if busy { "Downloading…" } else if app.ytdlp_found.is_some() && helper { "Update" } else { "Set up" };
+                if pill(ui, &pal, label, !helper || app.ytdlp_found.is_none()).clicked() && !busy {
+                    let ctx = ui.ctx().clone();
+                    app.set_up_ytdlp(&ctx, true);
                 }
+            });
+            row(ui, &pal, "yt-dlp location", "Optional: your own copy. Leave empty to use Rustify's, or one next to Rustify.exe or on PATH.", |ui| {
                 changed = ui.add(egui::TextEdit::singleline(&mut path).hint_text("C:\\Tools\\yt-dlp.exe").desired_width(220.0)).lost_focus();
             });
             ui.ctx().data_mut(|d| d.insert_temp(buf_id, path.clone()));

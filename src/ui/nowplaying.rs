@@ -179,7 +179,7 @@ fn lyrics_card(app: &mut App, ui: &mut Ui, t: &Track) {
         Some(Ok(l @ (Lyrics::Synced(_) | Lyrics::Plain(_)))) => l.clone(),
         _ => return,
     };
-    let pos = (app.player.progress_ms() as i64 + app.s.lyrics_offset_ms + 150).max(0) as u64;
+    let pos = lyric_pos(app);
     let playing = app.player.is_playing();
     let animations = app.s.animations;
     let mut moving = false;
@@ -469,7 +469,7 @@ pub fn lyrics_view(app: &mut App, ui: &mut Ui, big: bool) {
     let base = Color32::WHITE;
     match &lyrics {
         Lyrics::Synced(lines) => {
-            let pos = (app.player.progress_ms() as i64 + app.s.lyrics_offset_ms + 150).max(0) as u64;
+            let pos = lyric_pos(app);
             let cur = current_line(lines, pos);
             // Line fades are timed here rather than with egui's animations, which repaint at the
             // display's full rate; this keeps lyrics within the app's ~30 fps animation budget.
@@ -679,66 +679,55 @@ pub struct Sweep {
     pub word: (usize, usize),
 }
 
-/// Progress through a line. With word timings from the lyrics, it's exact. Otherwise it's
-/// estimated: each word gets a natural length (longer words longer), and only when the spare
-/// time looks like a held note (0.6–3.5 s) does the last word stretch; a longer gap is a pause,
-/// so the line simply finishes and waits.
+/// Progress through a line. With word timings from the lyrics it's exact: each word or syllable
+/// lights up over its own time, a gap waits, and a long one is a held note. With only the line's
+/// time, words go by at an estimated pace and no note is ever shown as held (that would be a guess).
 pub fn sweep(line: &crate::lyrics::Line, next: u64, pos: u64) -> Sweep {
     let text = &line.text;
     let n = text.chars().count();
-    let starts: Vec<usize> = std::iter::once(0).chain(text.char_indices().filter(|(_, c)| *c == ' ').map(|(i, _)| text[..i].chars().count() + 1)).collect();
-    let word_end = |k: usize| starts.get(k + 1).map(|s| s.saturating_sub(1)).unwrap_or(n);
-    let natural = |k: usize| 260.0 + 70.0 * (word_end(k) - starts[k]) as f32;
-    let start = line.ms;
-    let line_end = next.max(start + 400).min(start + 15_000);
-    // (word index, ms into the word, the word's length in ms)
-    let (k, into, len) = if line.words.len() >= 2 {
-        let k = line.words.iter().rposition(|(t, _)| *t <= pos);
-        let Some(k) = k else { return Sweep::default() };
-        let t0 = line.words[k].0;
-        let t1 = line.words.get(k + 1).map(|w| w.0).unwrap_or(line_end).max(t0 + 1);
-        let k = starts.iter().position(|s| *s == line.words[k].1).unwrap_or(k.min(starts.len() - 1));
-        (k, pos.saturating_sub(t0) as f32, (t1 - t0) as f32)
-    } else {
-        let total = (line_end - start) as f32 - 250.0;
-        let nat: Vec<f32> = (0..starts.len()).map(natural).collect();
-        let sum: f32 = nat.iter().sum();
-        let extra = total - sum;
-        let lens: Vec<f32> = if extra < 600.0 {
-            // Tight line: spread the words over it.
-            nat.iter().map(|d| d * (total.max(300.0) / sum)).collect()
-        } else if extra <= 3_500.0 {
-            // A held last note.
-            let mut v = nat.clone();
-            if let Some(l) = v.last_mut() {
-                *l += extra;
-            }
-            v
+    let natural = |chars: usize| 260.0 + 70.0 * chars as f32;
+    if !line.words.is_empty() {
+        let Some(k) = line.words.iter().rposition(|w| w.ms <= pos) else { return Sweep::default() };
+        let w = line.words[k];
+        let after = line.words.get(k + 1);
+        // Up to the next word, without the space before it.
+        let we = after.map(|a| a.at).unwrap_or(n).max(w.at);
+        let we = we - text.chars().skip(w.at).take(we - w.at).collect::<Vec<_>>().iter().rev().take_while(|c| c.is_whitespace()).count();
+        let limit = after.map(|a| a.ms).unwrap_or(next.min(w.ms + 6_000));
+        let end = w.end.unwrap_or(limit).min(limit.max(w.ms + 1)).max(w.ms + 1);
+        let (into, len) = ((pos - w.ms) as f32, (end - w.ms) as f32);
+        let kf = (into / len).min(1.0);
+        // (Without its own end time a word may include a breath: ask for a bit more.)
+        let held = if len >= if w.end.is_some() { 900.0 } else { 1100.0 } && len >= natural(we - w.at) + 350.0 {
+            (into / 260.0).min(1.0) * (1.0 - ((kf - 0.85) / 0.15).clamp(0.0, 1.0))
         } else {
-            // A pause after the line: sing at a natural pace, then wait.
-            nat
+            0.0
         };
-        let t = pos.saturating_sub(start) as f32;
-        let mut acc = 0.0;
-        let mut found = (starts.len() - 1, lens.last().copied().unwrap_or(1.0), lens.last().copied().unwrap_or(1.0));
-        for (k, d) in lens.iter().enumerate() {
-            if t < acc + d {
-                found = (k, t - acc, *d);
-                break;
-            }
-            acc += d;
+        return Sweep { sung: w.at as f32 + (we - w.at) as f32 * kf, held, word: (w.at, we) };
+    }
+    let starts: Vec<usize> = std::iter::once(0).chain(text.chars().enumerate().filter(|(_, c)| *c == ' ').map(|(i, _)| i + 1)).collect();
+    let word_end = |k: usize| starts.get(k + 1).map(|s| s - 1).unwrap_or(n);
+    let lens: Vec<f32> = (0..starts.len()).map(|k| natural(word_end(k) - starts[k])).collect();
+    let sum: f32 = lens.iter().sum();
+    // Squeezed into a tight line, stretched a little in a roomy one; after that the line waits.
+    let total = (next.max(line.ms + 400) - line.ms) as f32 - 250.0;
+    let pace = (total.max(300.0) / sum).min(1.35);
+    let t = pos.saturating_sub(line.ms) as f32;
+    let mut acc = 0.0;
+    for (k, d) in lens.iter().map(|d| d * pace).enumerate() {
+        if t < acc + d {
+            let (ws, we) = (starts[k], word_end(k));
+            return Sweep { sung: ws as f32 + (we - ws) as f32 * (t - acc) / d, held: 0.0, word: (ws, we) };
         }
-        if t >= lens.iter().sum::<f32>() {
-            return Sweep { sung: n as f32, held: 0.0, word: (starts[starts.len() - 1], n) };
-        }
-        found
-    };
-    let (ws, we) = (starts[k], word_end(k));
-    let kf = (into / len.max(1.0)).clamp(0.0, 1.0);
-    // Held: the word is lasting longer than it naturally would. Eases in, and out at its end.
-    let over = (into - natural(k)) / 300.0;
-    let held = if len > natural(k) + 600.0 { over.clamp(0.0, 1.0) * (1.0 - ((kf - 0.88) / 0.12).clamp(0.0, 1.0)) } else { 0.0 };
-    Sweep { sung: ws as f32 + (we - ws) as f32 * kf, held, word: (ws, we) }
+        acc += d;
+    }
+    Sweep { sung: n as f32, held: 0.0, word: (starts[starts.len() - 1], n) }
+}
+
+/// Where the lyrics are: the song's position plus the user's offset. The small lead makes up for
+/// the light needing a moment to come on.
+pub fn lyric_pos(app: &App) -> u64 {
+    (app.player.progress_ms() as i64 + app.s.lyrics_offset_ms + 80).max(0) as u64
 }
 
 /// Screen rectangles of each glyph in a laid-out galley, in character order.
@@ -835,7 +824,8 @@ fn paint_sung_line(ui: &Ui, galley: &egui::Galley, origin: Pos2, text: &str, sw:
         let word: String = chars[s..i].iter().collect();
         let wr = rects[s..i].iter().fold(Rect::NOTHING, |acc, r| acc.union(*r));
         let p = ((sw.sung - s as f32) / (i - s) as f32).clamp(0.0, 1.0);
-        let held = if (sw.word.0..sw.word.1).contains(&s) { sw.held * enter } else { 0.0 };
+        // (The held part may be one syllable inside the word.)
+        let held = if (s..i).contains(&sw.word.0) { sw.held * enter } else { 0.0 };
         if held > 0.04 {
             for (k, ch) in word.chars().enumerate() {
                 let local = sw.sung - s as f32;
@@ -1394,35 +1384,40 @@ fn track_controls(app: &mut App, ui: &mut Ui, area: Rect, t: &Track, show_title:
 #[cfg(test)]
 mod sweep_tests {
     use super::sweep;
-    use crate::lyrics::Line;
+    use crate::lyrics::{Line, Word};
 
-    fn line(text: &str, words: Vec<(u64, usize)>) -> Line {
+    fn line(text: &str, words: Vec<Word>) -> Line {
         Line { ms: 0, text: text.into(), words }
     }
 
     #[test]
     fn estimated_timing() {
         let l = line("I will hold on", vec![]);
-        // Natural pace ≈ 1.8 s for four short words; a 4 s line leaves ~2 s: a held last note.
-        let s = sweep(&l, 4000, 3000);
-        assert_eq!(s.word, (12, 14));
-        assert!(s.sung > 12.0 && s.sung < 14.0, "{s:?}");
-        assert!(s.held > 0.5, "{s:?}");
-        // A 10 s line is mostly a pause: sung at a natural pace, then simply finished, no hold.
-        let s = sweep(&l, 10_000, 6000);
-        assert_eq!((s.sung, s.held), (14.0, 0.0));
-        // A tight line: no hold at all.
-        assert_eq!(sweep(&l, 1800, 1500).held, 0.0);
+        // Only the line is timed: words go by in order and nothing pretends to be a held note.
+        for next in [1800, 4000, 10_000] {
+            let all: Vec<_> = (0..next).step_by(50).map(|t| sweep(&l, next, t)).collect();
+            assert!(all.iter().all(|s| s.held == 0.0));
+            assert!(all.windows(2).all(|w| w[0].sung <= w[1].sung));
+            assert_eq!(all.last().unwrap().sung, 14.0);
+        }
     }
 
     #[test]
     fn exact_word_timing() {
-        let l = line("Hold on tight", vec![(0, 0), (400, 5), (3000, 8)]);
-        let s = sweep(&l, 3600, 1000);
-        assert_eq!(s.word, (5, 7));
-        assert!(s.held > 0.5, "on is held for 2.6 s: {s:?}");
-        assert!(s.sung > 5.0 && s.sung < 7.0);
-        assert_eq!(sweep(&l, 3600, 200).word, (0, 4));
+        let w = |ms, end, at| Word { ms, end: Some(end), at };
+        // "e" + "nough": syllables, with "nough" held for 2 s; then a silent gap before "now".
+        let l = line("long enough now", vec![w(0, 300, 0), w(400, 500, 5), w(500, 2500, 6), w(3000, 3200, 12)]);
+        assert_eq!(sweep(&l, 3600, 350).sung, 4.0);
+        let s = sweep(&l, 3600, 1500);
+        assert_eq!(s.word, (6, 11));
+        assert!(s.held > 0.9 && s.sung > 8.0 && s.sung < 9.0, "{s:?}");
+        let gap = sweep(&l, 3600, 2800);
+        assert!(gap.sung == 11.0 && gap.held < 0.01);
+        assert_eq!(sweep(&l, 3600, 3300).sung, 15.0);
+        // A quick word is never held.
+        assert_eq!(sweep(&l, 3600, 200).held, 0.0);
+        // Before the first word nothing is lit.
+        assert_eq!(sweep(&line("a", vec![w(100, 200, 0)]), 500, 50).sung, 0.0);
     }
 }
 

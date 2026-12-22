@@ -9,6 +9,7 @@
 use crate::api::{self, dev_override, parse_spotify_link, Spotify};
 use crate::config::config_dir;
 use crate::net::{agent, Shield};
+use crate::ytdlp;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -259,7 +260,7 @@ pub fn audius_on() -> bool {
 pub const NO_SOURCE: &str = "Every music source is off. Turn on Audius or the YouTube bridge in Settings → Music source.";
 
 pub fn search(shield: &Shield, q: &str) -> Result<Vec<FreeTrack>, String> {
-    match (audius_on(), ytdlp().is_some()) {
+    match (audius_on(), ytdlp::path().is_some()) {
         (true, false) => return audius_search(shield, q),
         (false, true) => return youtube_search(q, 15),
         (false, false) => return Err(NO_SOURCE.into()),
@@ -344,10 +345,41 @@ pub fn fetch_audio(shield: &Shield, t: &FreeTrack) -> Result<Media, String> {
         return Ok(Media::File(offline));
     }
     let bytes = match t.source {
-        Source::YouTube => youtube_audio(&t.id)?,
+        Source::YouTube => ytdlp::audio(&t.id, DATA_SAVER.load(Ordering::Relaxed))?,
         _ => crate::net::fetch_media(shield, &stream_url(t)?)?,
     };
     Ok(Media::Mem(std::sync::Arc::new(bytes)))
+}
+
+/// The song's audio, checked that it really decodes. When a YouTube upload can't be played
+/// (deleted, blocked here, no usable audio), another upload of the same song is used instead;
+/// it's returned too, so playlists can switch to it for good.
+pub fn fetch_playable(shield: &Shield, t: &FreeTrack) -> Result<(Media, Option<FreeTrack>), String> {
+    let get = |t: &FreeTrack| {
+        let media = fetch_audio(shield, t)?;
+        if t.source == Source::YouTube {
+            crate::local::decoder(&media)?;
+        }
+        Ok::<_, String>(media)
+    };
+    let problem = match get(t) {
+        Ok(m) => return Ok((m, None)),
+        Err(e) if t.source != Source::YouTube || !ytdlp::is_video_problem(&e) => return Err(e),
+        Err(e) => e,
+    };
+    let w = Wanted { title: t.title.clone(), artist: t.artist.clone(), isrc: None, duration_ms: t.duration_ms };
+    for mut other in youtube_versions(&w, &t.id).unwrap_or_default().into_iter().take(3) {
+        match get(&other) {
+            Ok(m) => {
+                (other.title, other.artist, other.album) = (t.title.clone(), t.artist.clone(), t.album.clone());
+                return Ok((m, Some(other)));
+            }
+            // The connection or yt-dlp itself: more tries won't help.
+            Err(e) if !ytdlp::is_video_problem(&e) => break,
+            Err(_) => {}
+        }
+    }
+    Err(problem)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -371,7 +403,7 @@ pub fn save_offline(shield: &Shield, t: &FreeTrack) -> Result<(), String> {
     if is_offline(t) {
         return Ok(());
     }
-    let Media::Mem(bytes) = fetch_audio(shield, t)? else { return Ok(()) };
+    let (Media::Mem(bytes), _) = fetch_playable(shield, t)? else { return Ok(()) };
     std::fs::create_dir_all(offline_dir()).map_err(|e| e.to_string())?;
     let p = offline_path(t);
     let tmp = p.with_extension("part");
@@ -426,6 +458,8 @@ pub struct Wanted {
     pub title: String,
     pub artist: String,
     pub isrc: Option<String>,
+    /// 0 = not known. Tells the real song from live versions, edits and loops.
+    pub duration_ms: u64,
 }
 
 impl Wanted {
@@ -434,82 +468,112 @@ impl Wanted {
     }
 }
 
-/// Find a full-length version on Audius that clearly matches (title and artist).
-pub fn find(shield: &Shield, w: &Wanted) -> Option<FreeTrack> {
-    let q = format!("{} {}", w.artist, crate::lyrics::strip_feat(&w.title));
-    let audius = if audius_on() { audius_search(shield, q.trim()).ok().and_then(|r| r.into_iter().find(|t| same_song(&t.title, &t.artist, &w.title, &w.artist))) } else { None };
-    if audius.is_some() || ytdlp().is_none() {
-        return audius;
+/// Find a full version of a song: on YouTube when the bridge is on (nearly everything is there),
+/// else or failing that on Audius. `Err` means the search itself failed, not "no such song".
+pub fn find(shield: &Shield, w: &Wanted) -> Result<Option<FreeTrack>, String> {
+    let mut problem = None;
+    if ytdlp::path().is_some() {
+        match youtube_versions(w, "") {
+            Ok(v) if !v.is_empty() => return Ok(v.into_iter().next()),
+            Ok(_) => {}
+            Err(e) => problem = Some(e),
+        }
     }
-    // YouTube bridge: the first result that is really this song.
-    let q = format!("{} - {}", w.artist, crate::lyrics::strip_feat(&w.title));
-    let found = youtube_search(q.trim_start_matches(" - "), 4).ok()?;
-    let want = normalize(&crate::lyrics::strip_feat(&w.title));
-    found
-        .iter()
-        .find(|t| same_song(&t.title, &t.artist, &w.title, &w.artist))
-        .or_else(|| found.iter().find(|t| !want.is_empty() && normalize(&t.title).contains(&want)))
-        .cloned()
+    if audius_on() {
+        let q = format!("{} {}", w.artist, crate::lyrics::strip_feat(&w.title));
+        match audius_search(shield, q.trim()) {
+            Ok(r) => {
+                if let Some(t) = r.into_iter().find(|t| same_song(&t.title, &t.artist, &w.title, &w.artist)) {
+                    return Ok(Some(t));
+                }
+            }
+            Err(e) => problem = problem.or(Some(e)),
+        }
+    } else if ytdlp::path().is_none() {
+        return Err(NO_SOURCE.into());
+    }
+    problem.map_or(Ok(None), Err)
+}
+
+/// Lowercase words only, everything kept ("Song (Live)" → "song live").
+fn words(s: &str) -> String {
+    s.to_lowercase().chars().map(|c| if c.is_alphanumeric() { c } else { ' ' }).collect::<String>().split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// How well a video fits a song; `None` = it's something else. `raw` is the video's full title
+/// and `channel` its uploader.
+fn fit(t: &FreeTrack, raw: &str, channel: &str, w: &Wanted) -> Option<i32> {
+    let has = |hay: &str, needle: &str| !needle.is_empty() && format!(" {hay} ").contains(&format!(" {needle} "));
+    let (title, artist) = (normalize(&w.title), normalize(&w.artist));
+    let (raw, chan, asked) = (words(raw), words(channel), words(&format!("{} {}", w.title, w.artist)));
+    let short = normalize(&t.title);
+    if !(has(&raw, &title) || short.len() > 3 && has(&title, &short)) {
+        return None;
+    }
+    let extra = |list: &[&str]| list.iter().any(|b| has(&raw, b) && !has(&asked, b));
+    if extra(&["karaoke", "cover", "covered by", "reaction", "tutorial", "lesson", "how to play", "1 hour", "10 hours", "hour loop", "8d audio", "8d", "instrumental", "type beat"]) {
+        return None;
+    }
+    let mut score = 40;
+    // Channels write artists as one word ("TheWeekndVEVO").
+    let joined = artist.replace(' ', "");
+    if artist.is_empty() {
+        score += 20;
+    } else if has(&raw, &artist) || has(&chan, &artist) || joined.len() > 3 && chan.replace(' ', "").contains(&joined) {
+        score += 30;
+    }
+    if extra(&["live", "remix", "sped up", "speed up", "slowed", "nightcore", "acoustic", "bass boosted", "mashup", "extended", "edit", "demo", "loop", "teaser", "trailer", "behind the scenes"]) {
+        score -= 45;
+    }
+    // Audio uploads match the released song (and its lyrics); videos add intros and scenes.
+    if channel.ends_with(" - Topic") || has(&raw, "audio") {
+        score += 15;
+    } else if has(&raw, "lyrics") || has(&raw, "lyric video") || has(&raw, "official") {
+        score += 5;
+    }
+    let (have, want) = (t.duration_ms as i64 / 1000, w.duration_ms as i64 / 1000);
+    if have > 0 && want > 0 {
+        if have > want * 2 + 30 || have * 2 + 10 < want {
+            return None;
+        }
+        score += match (have - want).abs() {
+            0..=2 => 30,
+            3..=5 => 22,
+            6..=12 => 8,
+            13..=40 => -5,
+            _ => -25,
+        };
+    } else if have > 15 * 60 {
+        score -= 40; // an album or a mix
+    }
+    (score >= 25).then_some(score)
+}
+
+/// Uploads of a song on YouTube, best first, named after the song. `skip` is a video to leave out.
+fn youtube_versions(w: &Wanted, skip: &str) -> Result<Vec<FreeTrack>, String> {
+    let title = crate::lyrics::strip_feat(&w.title);
+    for q in [format!("{} - {title}", w.artist), format!("{title} {} audio", w.artist)] {
+        let hits = youtube_hits(q.trim_start_matches(" - ").trim(), 10)?;
+        let mut fits: Vec<(i32, FreeTrack)> = hits.into_iter().filter(|(t, ..)| t.id != skip).filter_map(|(t, raw, chan)| fit(&t, &raw, &chan, w).map(|s| (s, t))).collect();
+        fits.sort_by_key(|(s, _)| -s); // stable: YouTube's own order breaks ties
+        if !fits.is_empty() {
+            return Ok(fits
+                .into_iter()
+                .map(|(_, mut t)| {
+                    // The song's real name, not the video's: lists read well and lyrics are found.
+                    if !w.artist.is_empty() {
+                        (t.title, t.artist) = (w.title.clone(), w.artist.clone());
+                    }
+                    t
+                })
+                .collect());
+        }
+    }
+    Ok(Vec::new())
 }
 
 // ---------------------------------------------------------------------------------------------
 // YouTube bridge (opt-in, personal use): the user's own yt-dlp finds and fetches the audio.
-
-static YTDLP: parking_lot::Mutex<Option<std::path::PathBuf>> = parking_lot::Mutex::new(None);
-
-pub fn set_ytdlp(path: Option<std::path::PathBuf>) {
-    *YTDLP.lock() = path;
-}
-
-pub fn ytdlp() -> Option<std::path::PathBuf> {
-    YTDLP.lock().clone()
-}
-
-/// yt-dlp: the path from Settings, else next to Rustify.exe, else on PATH.
-pub fn locate_ytdlp(custom: &str) -> Option<std::path::PathBuf> {
-    let name = if cfg!(windows) { "yt-dlp.exe" } else { "yt-dlp" };
-    let mut places = Vec::new();
-    if !custom.trim().is_empty() {
-        places.push(std::path::PathBuf::from(custom.trim().trim_matches('"')));
-    }
-    if let Some(dir) = std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.to_path_buf())) {
-        places.push(dir.join(name));
-    }
-    if let Some(paths) = std::env::var_os("PATH") {
-        places.extend(std::env::split_paths(&paths).map(|d| d.join(name)));
-    }
-    places.into_iter().find(|p| p.is_file())
-}
-
-static YTDLP_COOKIES: parking_lot::Mutex<String> = parking_lot::Mutex::new(String::new());
-
-/// Settings: let yt-dlp use this browser's YouTube sign-in (private playlists, Liked Music).
-pub fn set_ytdlp_cookies(browser: &str) {
-    *YTDLP_COOKIES.lock() = browser.to_string();
-}
-
-fn ytdlp_run(args: &[&str]) -> Result<Vec<u8>, String> {
-    let exe = ytdlp().ok_or("The YouTube bridge is off (Settings → Music source).")?;
-    let mut cmd = std::process::Command::new(exe);
-    cmd.args(["--ignore-config", "--no-warnings", "--quiet"]);
-    let browser = YTDLP_COOKIES.lock().clone();
-    if !browser.is_empty() {
-        cmd.args(["--cookies-from-browser", &browser]);
-    }
-    cmd.args(args).stdin(std::process::Stdio::null());
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x0800_0000); // no console window
-    }
-    let out = cmd.output().map_err(|e| format!("Couldn't run yt-dlp: {e}"))?;
-    if !out.status.success() {
-        let err = String::from_utf8_lossy(&out.stderr);
-        let last = err.lines().rev().map(str::trim).find(|l| !l.is_empty()).unwrap_or("it stopped with an error");
-        return Err(format!("yt-dlp: {last}"));
-    }
-    Ok(out.stdout)
-}
 
 /// A video from yt-dlp's JSON, as a song: "Artist - Title (Official Video)" → artist + title.
 fn youtube_entry(v: &Value) -> Option<FreeTrack> {
@@ -550,9 +614,20 @@ fn youtube_entry(v: &Value) -> Option<FreeTrack> {
     })
 }
 
+/// Videos for a search, each with its full title and channel.
+fn youtube_hits(q: &str, n: usize) -> Result<Vec<(FreeTrack, String, String)>, String> {
+    let out = ytdlp::run(&["--flat-playlist", "--dump-json", &format!("ytsearch{n}:{q}")])?;
+    let s = |v: &Value, k: &str| v[k].as_str().unwrap_or("").to_string();
+    Ok(String::from_utf8_lossy(&out)
+        .lines()
+        .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+        .filter(|v| !matches!(v["live_status"].as_str(), Some("is_live" | "is_upcoming")))
+        .filter_map(|v| youtube_entry(&v).map(|t| (t, s(&v, "title"), if v["channel"].is_null() { s(&v, "uploader") } else { s(&v, "channel") })))
+        .collect())
+}
+
 pub fn youtube_search(q: &str, n: usize) -> Result<Vec<FreeTrack>, String> {
-    let out = ytdlp_run(&["--flat-playlist", "--dump-json", &format!("ytsearch{n}:{q}")])?;
-    Ok(String::from_utf8_lossy(&out).lines().filter_map(|l| serde_json::from_str::<Value>(l).ok()).filter_map(|v| youtube_entry(&v)).collect())
+    Ok(youtube_hits(q, n)?.into_iter().map(|(t, ..)| t).collect())
 }
 
 /// A YouTube Music link in the form yt-dlp reads best: `browse/VL<id>` is the playlist `<id>`.
@@ -566,11 +641,11 @@ fn youtube_link(link: &str) -> String {
 }
 
 /// A YouTube / YouTube Music playlist (every video) or a single video.
-fn youtube_list(link: &str) -> Result<(String, Vec<FreeTrack>), String> {
+fn youtube_list(link: &str) -> Result<(String, Vec<FreeTrack>, usize), String> {
     let link = youtube_link(link);
     // yt-dlp reads YouTube Music pages itself; if that fails, the same list on youtube.com.
-    let out = match ytdlp_run(&["--flat-playlist", "--dump-single-json", &link]) {
-        Err(e) if link.contains("music.youtube.com") => ytdlp_run(&["--flat-playlist", "--dump-single-json", &link.replace("music.youtube.com", "www.youtube.com")]).map_err(|_| e),
+    let out = match ytdlp::run_maybe_signed_in(&["--flat-playlist", "--dump-single-json", &link]) {
+        Err(e) if link.contains("music.youtube.com") => ytdlp::run_maybe_signed_in(&["--flat-playlist", "--dump-single-json", &link.replace("music.youtube.com", "www.youtube.com")]).map_err(|_| e),
         r => r,
     }
     .map_err(|e| {
@@ -589,11 +664,12 @@ fn youtube_list(link: &str) -> Result<(String, Vec<FreeTrack>), String> {
                 return Err("That YouTube playlist is empty, or every song in it is private or deleted.".into());
             }
             let name = v["title"].as_str().unwrap_or("YouTube playlist").trim_start_matches("Album - ").to_string();
-            Ok((name, tracks))
+            let gone = entries.iter().filter(|e| matches!(e["title"].as_str(), Some("[Deleted video]" | "[Private video]"))).count();
+            Ok((name, tracks, gone))
         }
         None => {
             let t = youtube_entry(&v).ok_or("That YouTube link isn't a video or a playlist.")?;
-            Ok((t.title.clone(), vec![t]))
+            Ok((t.title.clone(), vec![t], 0))
         }
     }
 }
@@ -603,16 +679,6 @@ static DATA_SAVER: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool
 /// Sound quality setting: lower-bitrate streams where a source offers a choice.
 pub fn set_data_saver(on: bool) {
     DATA_SAVER.store(on, Ordering::Relaxed);
-}
-
-/// The audio (AAC in MP4, which Rustify decodes) of a video, fetched by yt-dlp.
-fn youtube_audio(id: &str) -> Result<Vec<u8>, String> {
-    let format = if DATA_SAVER.load(Ordering::Relaxed) { "worstaudio[ext=m4a]/worstaudio[acodec^=mp4a]" } else { "bestaudio[ext=m4a]/bestaudio[acodec^=mp4a]" };
-    let out = ytdlp_run(&["-f", format, "-o", "-", &format!("https://www.youtube.com/watch?v={id}")])?;
-    if out.is_empty() {
-        return Err("yt-dlp returned no audio for this video.".into());
-    }
-    Ok(out)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -644,13 +710,13 @@ pub fn parse_song_list(text: &str) -> Vec<Wanted> {
             let l = l.trim_start_matches(|c: char| c.is_ascii_digit() || c == '.' || c == ')').trim();
             for sep in [" - ", " – ", " — "] {
                 if let Some((a, t)) = l.split_once(sep) {
-                    return Wanted { title: t.trim().into(), artist: a.trim().into(), isrc: None };
+                    return Wanted { title: t.trim().into(), artist: a.trim().into(), isrc: None, duration_ms: 0 };
                 }
             }
             if let Some((t, a)) = l.rsplit_once(" by ") {
-                return Wanted { title: t.trim().into(), artist: a.trim().into(), isrc: None };
+                return Wanted { title: t.trim().into(), artist: a.trim().into(), isrc: None, duration_ms: 0 };
             }
-            Wanted { title: l.to_string(), artist: String::new(), isrc: None }
+            Wanted { title: l.to_string(), artist: String::new(), isrc: None, duration_ms: 0 }
         })
         .collect()
 }
@@ -667,6 +733,7 @@ fn parse_csv(text: &str) -> Option<Vec<Wanted>> {
         return None;
     }
     let (ai, ii) = (col(&["Artist Name(s)", "Artist Name", "Artist", "Artists"]), col(&["ISRC"]));
+    let di = col(&["Duration (ms)", "Track Duration (ms)", "Duration_ms", "Duration", "Length"]);
     Some(
         lines
             .filter_map(|l| {
@@ -674,10 +741,24 @@ fn parse_csv(text: &str) -> Option<Vec<Wanted>> {
                 let title = f.get(ti?)?.trim().to_string();
                 let artist = ai.and_then(|i| f.get(i)).map(|a| a.split(',').next().unwrap_or("").trim().to_string()).unwrap_or_default();
                 let isrc = ii.and_then(|i| f.get(i)).map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
-                (!title.is_empty()).then_some(Wanted { title, artist, isrc })
+                let duration_ms = di.and_then(|i| f.get(i)).map(|d| csv_duration(d)).unwrap_or(0);
+                (!title.is_empty()).then_some(Wanted { title, artist, isrc, duration_ms })
             })
             .collect(),
     )
+}
+
+/// "200040" (ms), "200" (s) or "3:20" → ms; 0 when it's none of those.
+fn csv_duration(d: &str) -> u64 {
+    let d = d.trim();
+    if let Some((m, s)) = d.split_once(':') {
+        return m.parse::<u64>().ok().zip(s.parse::<u64>().ok()).map_or(0, |(m, s)| (m * 60 + s) * 1000);
+    }
+    match d.parse::<u64>() {
+        Ok(n) if n >= 10_000 => n,
+        Ok(n) => n * 1000,
+        Err(_) => 0,
+    }
 }
 
 fn split_csv(line: &str) -> Vec<String> {
@@ -706,7 +787,7 @@ fn oembed_title(shield: &Shield, link: &str) -> Option<Wanted> {
     let v = get_json(shield, &format!("{}/oembed", oembed_base()), &[("url", link)]).ok()?;
     let title = v["title"].as_str()?.trim().to_string();
     let artist = v["author_name"].as_str().unwrap_or("").trim().to_string();
-    (!title.is_empty()).then_some(Wanted { title, artist, isrc: None })
+    (!title.is_empty()).then_some(Wanted { title, artist, isrc: None, duration_ms: 0 })
 }
 
 /// Read a Spotify playlist or album through the Web API (works without Premium when your
@@ -716,6 +797,7 @@ fn spotify_wanted(sp: &Spotify, kind: &str, id: &str) -> Result<(String, Vec<Wan
         title: t.name.clone(),
         artist: t.artists.first().map(|a| a.name.clone()).unwrap_or_default(),
         isrc: None,
+        duration_ms: t.duration_ms,
     };
     match kind {
         "playlist" => {
@@ -748,6 +830,8 @@ as CSV with a free tool such as TuneMyMusic, Soundiiz or Exportify, and paste it
 pub enum Collected {
     Wanted(String, Vec<Wanted>),
     Ready(String, Vec<FreeTrack>),
+    /// Like `Ready`, plus how many of the playlist's videos are private or deleted.
+    ReadyWithGaps(String, Vec<FreeTrack>, usize),
 }
 
 /// Read a link (Spotify, Deezer, Audius, Apple Music, YouTube, SoundCloud) or a pasted list.
@@ -770,7 +854,7 @@ pub fn collect(shield: &Shield, sp: Option<&Spotify>, input: &str, progress: &Pr
         } else {
             deezer_collection(shield, &kind, &id)?
         };
-        let wanted = tracks.iter().map(|t| Wanted { title: t.title.clone(), artist: t.artist.clone(), isrc: None }).collect();
+        let wanted = tracks.iter().map(|t| Wanted { title: t.title.clone(), artist: t.artist.clone(), isrc: None, duration_ms: t.duration_ms }).collect();
         return Ok(Collected::Wanted(name, wanted));
     }
     if single && input.contains("audius.co/") {
@@ -794,19 +878,21 @@ pub fn collect(shield: &Shield, sp: Option<&Spotify>, input: &str, progress: &Pr
     // YouTube / YouTube Music / SoundCloud song links (one per line).
     let video_links: Vec<&str> = lines.iter().copied().filter(|l| is_youtube(l) || l.contains("soundcloud.com/")).collect();
     // YouTube bridge: YouTube / YouTube Music videos and playlists come in as themselves.
-    if ytdlp().is_some() && !video_links.is_empty() && video_links.len() == lines.len() && video_links.iter().all(|l| is_youtube(l)) {
+    if ytdlp::path().is_some() && !video_links.is_empty() && video_links.len() == lines.len() && video_links.iter().all(|l| is_youtube(l)) {
         progress.total.store(video_links.len(), Ordering::Relaxed);
         let mut name = String::from("Imported from YouTube");
         let mut tracks = Vec::new();
+        let mut gone = 0;
         for l in &video_links {
-            let (n, t) = youtube_list(l)?;
+            let (n, t, g) = youtube_list(l)?;
+            gone += g;
             if video_links.len() == 1 {
                 name = n;
             }
             tracks.extend(t);
             progress.done.fetch_add(1, Ordering::Relaxed);
         }
-        return Ok(Collected::Ready(name, tracks));
+        return Ok(Collected::ReadyWithGaps(name, tracks, gone));
     }
     if !video_links.is_empty() && video_links.len() == lines.len() {
         if video_links.iter().any(|l| l.contains("list=") || l.contains("/sets/")) {
@@ -844,7 +930,7 @@ pub fn collect(shield: &Shield, sp: Option<&Spotify>, input: &str, progress: &Pr
                 // embed info only has the title.
                 let w = sp
                     .and_then(|sp| sp.track(id).ok())
-                    .map(|t| Wanted { title: t.name.clone(), artist: t.artists.first().map(|a| a.name.clone()).unwrap_or_default(), isrc: None })
+                    .map(|t| Wanted { title: t.name.clone(), artist: t.artists.first().map(|a| a.name.clone()).unwrap_or_default(), isrc: None, duration_ms: t.duration_ms })
                     .or_else(|| oembed_title(shield, &format!("https://open.spotify.com/track/{id}")));
                 progress.done.fetch_add(1, Ordering::Relaxed);
                 w
@@ -873,8 +959,8 @@ fn youtube_song(shield: &Shield, link: &str) -> Option<Wanted> {
     let title = clean_video_title(v["title"].as_str()?);
     let channel = v["author_name"].as_str().unwrap_or("").trim_end_matches(" - Topic").trim_end_matches("VEVO").trim().to_string();
     Some(match title.split_once(" - ") {
-        Some((a, t)) => Wanted { title: t.trim().into(), artist: a.trim().into(), isrc: None },
-        None => Wanted { title, artist: channel, isrc: None },
+        Some((a, t)) => Wanted { title: t.trim().into(), artist: a.trim().into(), isrc: None, duration_ms: 0 },
+        None => Wanted { title, artist: channel, isrc: None, duration_ms: 0 },
     })
 }
 
@@ -890,8 +976,8 @@ fn soundcloud_song(shield: &Shield, link: &str) -> Option<Wanted> {
     let title = v["title"].as_str()?.to_string();
     let author = v["author_name"].as_str().unwrap_or("").to_string();
     Some(match title.rsplit_once(" by ") {
-        Some((t, a)) => Wanted { title: t.trim().into(), artist: a.trim().into(), isrc: None },
-        None => Wanted { title, artist: author, isrc: None },
+        Some((t, a)) => Wanted { title: t.trim().into(), artist: a.trim().into(), isrc: None, duration_ms: 0 },
+        None => Wanted { title, artist: author, isrc: None, duration_ms: 0 },
     })
 }
 
@@ -919,6 +1005,7 @@ fn apple_music(shield: &Shield, link: &str) -> Result<Collected, String> {
             title: r["trackName"].as_str().unwrap_or("").to_string(),
             artist: r["artistName"].as_str().unwrap_or("").to_string(),
             isrc: None,
+            duration_ms: r["trackTimeMillis"].as_u64().unwrap_or(0),
         })
         .filter(|w| !w.title.is_empty())
         .collect();
@@ -963,8 +1050,34 @@ pub fn match_all<T: Clone + Send>(wanted: &[Wanted], progress: &Progress, find_o
 pub fn import(shield: &Shield, sp: Option<&Spotify>, input: &str, progress: &Progress) -> Result<Imported, String> {
     let (name, tracks, missing) = match collect(shield, sp, input, progress)? {
         Collected::Ready(name, tracks) => (name, tracks, Vec::new()),
+        Collected::ReadyWithGaps(name, tracks, gone) => (name, tracks, vec!["Private or deleted video".to_string(); gone]),
         Collected::Wanted(name, wanted) => {
-            let (found, missing) = match_all(&wanted, progress, |w| find(shield, w));
+            // A search that fails (rather than finds nothing) is tried once more; when they keep
+            // failing, stop and say why instead of listing every song as missing.
+            let failing = AtomicUsize::new(0);
+            let problem = parking_lot::Mutex::new(None);
+            let (found, missing) = match_all(&wanted, progress, |w| {
+                for wait in [0, 2] {
+                    if failing.load(Ordering::Relaxed) >= 6 {
+                        return None;
+                    }
+                    std::thread::sleep(std::time::Duration::from_secs(wait));
+                    match find(shield, w) {
+                        Ok(t) => {
+                            failing.store(0, Ordering::Relaxed);
+                            return t;
+                        }
+                        Err(e) => {
+                            failing.fetch_add(1, Ordering::Relaxed);
+                            *problem.lock() = Some(e);
+                        }
+                    }
+                }
+                None
+            });
+            if let Some(e) = problem.into_inner().filter(|_| found.is_empty() || failing.load(Ordering::Relaxed) >= 6) {
+                return Err(if found.is_empty() { e } else { format!("The import stopped after {} of {} songs. {e}", found.len(), wanted.len()) });
+            }
             (name, found, missing)
         }
     };
@@ -1126,6 +1239,39 @@ mod tests {
         assert_eq!(parse_csv("Track URI,Track Name,Artist Name(s),ISRC\nspotify:track:a,Hollow Fires,Aurora Vale,").unwrap()[0].isrc, None);
         let t = parse_song_list("Track name,Artist name,Album\nYellow,Coldplay,Parachutes");
         assert_eq!((t[0].title.as_str(), t[0].artist.as_str()), ("Yellow", "Coldplay"));
+    }
+
+    #[test]
+    fn picks_the_right_upload() {
+        let hit = |title: &str, channel: &str, secs: f64| {
+            let v = serde_json::json!({"id": "abcdefghijk", "title": title, "channel": channel, "duration": secs});
+            (youtube_entry(&v).unwrap(), title.to_string(), channel.to_string())
+        };
+        let w = Wanted { title: "Blinding Lights".into(), artist: "The Weeknd".into(), isrc: None, duration_ms: 200_040 };
+        let score = |h: (FreeTrack, String, String)| fit(&h.0, &h.1, &h.2, &w);
+        let audio = score(hit("The Weeknd - Blinding Lights (Official Audio)", "TheWeekndVEVO", 202.0));
+        let topic = score(hit("Blinding Lights", "The Weeknd - Topic", 201.0));
+        let video = score(hit("The Weeknd - Blinding Lights (Official Video)", "TheWeekndVEVO", 263.0));
+        let live = score(hit("The Weeknd - Blinding Lights (Live)", "TheWeekndVEVO", 230.0));
+        assert!(audio > video && topic > video && video.is_some() && live < video, "{audio:?} {topic:?} {video:?} {live:?}");
+        for (t, c, s) in [
+            ("Blinding Lights - The Weeknd (Karaoke Version)", "Sing King", 200.0),
+            ("Blinding Lights (Cover)", "Someone", 200.0),
+            ("The Weeknd - Blinding Lights [1 Hour]", "Loops", 3600.0),
+            ("The Weeknd - Save Your Tears", "TheWeekndVEVO", 200.0),
+        ] {
+            assert_eq!(score(hit(t, c, s)), None, "{t}");
+        }
+        // A song that really is called that isn't thrown out for it.
+        let w = Wanted { title: "Live Forever".into(), artist: "Oasis".into(), isrc: None, duration_ms: 0 };
+        let h = hit("Oasis - Live Forever (Official Video)", "Oasis", 276.0);
+        assert!(fit(&h.0, &h.1, &h.2, &w).unwrap() >= 70);
+    }
+
+    #[test]
+    fn csv_lengths() {
+        assert_eq!([csv_duration("200040"), csv_duration("200"), csv_duration("3:20"), csv_duration("x")], [200_040, 200_000, 200_000, 0]);
+        assert_eq!(parse_csv("Track Name,Artist Name(s),Duration (ms)\nYellow,Coldplay,266773").unwrap()[0].duration_ms, 266_773);
     }
 
     #[test]

@@ -24,9 +24,20 @@ pub fn agent() -> &'static ureq::Agent {
             .http_status_as_error(false)
             .timeout_global(Some(Duration::from_secs(20)))
             .user_agent(APP_UA)
+            .tls_config(tls())
             .build()
             .into()
     })
+}
+
+/// Mozilla's root certificates; debug builds can use a test proxy's own instead.
+pub fn tls() -> ureq::tls::TlsConfig {
+    let mut b = ureq::tls::TlsConfig::builder();
+    if let Some(pem) = crate::api::dev_override("RUSTIFY_CA").and_then(|p| std::fs::read(p).ok()) {
+        let certs: Vec<_> = ureq::tls::parse_pem(&pem).filter_map(|i| if let Ok(ureq::tls::PemItem::Certificate(c)) = i { Some(c) } else { None }).collect();
+        b = b.root_certs(ureq::tls::RootCerts::new_with_certs(&certs));
+    }
+    b.build()
 }
 
 // ---------------------------------------------------------------------------------------------

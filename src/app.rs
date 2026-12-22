@@ -346,6 +346,8 @@ pub struct App {
     taskbar: Option<crate::taskbar::Taskbar>,
     /// The yt-dlp the YouTube bridge uses, when it's on and found.
     pub ytdlp_found: Option<std::path::PathBuf>,
+    /// yt-dlp being downloaded or updated; true when the user asked for it (then say how it went).
+    pub ytdlp_setup: Option<(bool, poll_promise::Promise<Result<(), String>>)>,
     web_started: Instant,
     web_idle: Option<Instant>,
     web_token: Option<Promise<ApiResult<String>>>,
@@ -490,6 +492,7 @@ impl App {
             web_state: crate::webplayer::WebState::Off,
             web_log: Vec::new(),
             ytdlp_found: None,
+            ytdlp_setup: None,
             history: crate::history::History::load(),
             listening: None,
             scrobbler: crate::scrobble::Scrobbler::start(scrobble_shield),
@@ -576,6 +579,9 @@ impl App {
             }
         app.setup_hotkeys(&cc.egui_ctx);
         app.apply_youtube_bridge();
+        if crate::ytdlp::update_due() {
+            app.set_up_ytdlp(&cc.egui_ctx, false);
+        }
         app.system_media = crate::system_media::SystemMedia::new(cc, &cc.egui_ctx);
         crate::player::set_wake(&cc.egui_ctx);
         app.taskbar = crate::taskbar::Taskbar::new(cc, &cc.egui_ctx);
@@ -995,11 +1001,37 @@ impl App {
         }
     }
 
+    /// Download the newest yt-dlp and its JavaScript helper from their official releases.
+    pub fn set_up_ytdlp(&mut self, ctx: &egui::Context, asked: bool) {
+        if self.ytdlp_setup.is_none() {
+            let shield = self.shield.clone();
+            self.ytdlp_setup = Some((asked, spawn(ctx, move || crate::ytdlp::set_up(&shield))));
+        }
+    }
+
+    fn tick_ytdlp_setup(&mut self) {
+        let Some((asked, Some(done))) = self.ytdlp_setup.as_ref().map(|(a, p)| (*a, p.ready().cloned())) else { return };
+        self.ytdlp_setup = None;
+        match done {
+            Ok(()) => {
+                if asked {
+                    self.s.ytdlp_path.clear(); // use the copy just set up
+                    self.s.youtube_bridge = true;
+                    self.dirty = true;
+                    self.toast("YouTube is ready.", ToastKind::Success);
+                }
+                self.apply_youtube_bridge();
+            }
+            Err(e) if asked => self.toast(e, ToastKind::Error),
+            Err(_) => {} // a quiet update; the current copy stays
+        }
+    }
+
     /// Point Free mode at yt-dlp (or nowhere) after the YouTube bridge settings change.
     pub fn apply_youtube_bridge(&mut self) {
-        self.ytdlp_found = if self.s.youtube_bridge { free::locate_ytdlp(&self.s.ytdlp_path) } else { None };
-        free::set_ytdlp(self.ytdlp_found.clone());
-        free::set_ytdlp_cookies(&self.s.ytdlp_cookies);
+        self.ytdlp_found = if self.s.youtube_bridge { crate::ytdlp::locate(&self.s.ytdlp_path) } else { None };
+        crate::ytdlp::set_path(self.ytdlp_found.clone());
+        crate::ytdlp::set_cookies(&self.s.ytdlp_cookies);
         free::set_audius(self.s.audius);
         self.free_results.clear();
         self.free_trending = None;
@@ -1584,6 +1616,19 @@ impl App {
     fn tick_free(&mut self, ctx: &egui::Context) {
         let shield = self.shield.clone();
         self.local.tick(ctx, &shield);
+        let swaps = std::mem::take(&mut self.local.swaps);
+        if !swaps.is_empty() {
+            for (old, new) in &swaps {
+                let lists = self.free_lib.playlists.iter_mut().map(|p| &mut p.tracks).chain([&mut self.free_lib.liked]);
+                for t in lists.flatten().filter(|t| t.uri() == *old) {
+                    *t = new.clone();
+                }
+                self.free_tracks.insert(new.uri(), new.clone());
+                self.register_free(std::slice::from_ref(new));
+            }
+            self.save_free_lib();
+            self.toast("That upload doesn't play any more, so Rustify switched to another one.", ToastKind::Info);
+        }
         let retrying = self.resume_watch.is_some_and(|(_, n)| n < 4);
         for e in std::mem::take(&mut self.local.errors) {
             // A start-up resume that fails (no network yet) is retried quietly.
@@ -1840,9 +1885,9 @@ impl App {
             let sp = sp.ok_or("Connect Spotify first.")?;
             let (name_from_source, wanted) = match free::collect(&shield, Some(&sp), &text, &p2)? {
                 free::Collected::Wanted(n, w) => (n, w),
-                free::Collected::Ready(n, tracks) => (
+                free::Collected::Ready(n, tracks) | free::Collected::ReadyWithGaps(n, tracks, _) => (
                     n,
-                    tracks.iter().map(|t| free::Wanted { title: t.title.clone(), artist: t.artist.clone(), isrc: None }).collect(),
+                    tracks.iter().map(|t| free::Wanted { title: t.title.clone(), artist: t.artist.clone(), isrc: None, duration_ms: t.duration_ms }).collect(),
                 ),
             };
             let name = name.unwrap_or(name_from_source);
@@ -2017,9 +2062,10 @@ impl App {
 
     /// Bookkeeping shared by both modes: lyrics, colours, artwork memory, search input, settings.
     fn tick_common(&mut self, ctx: &egui::Context) {
+        self.tick_ytdlp_setup();
         // Lyrics: fetched only while a lyrics view is open (no listening data leaves otherwise).
         if self.lyrics_wanted && self.s.lyrics_enabled
-            && let Some(t) = self.player.item().filter(|t| !t.is_episode() && !t.preview) {
+            && let Some(t) = self.player.item().filter(|t| !t.is_episode() && !t.preview && (t.duration_ms > 0 || !self.local.is_loading())) {
                 let id = t.uri.clone();
                 if self.lyrics.as_ref().map(|(i, _)| i != &id).unwrap_or(true) {
                     let (title, artist, album, dur) = (

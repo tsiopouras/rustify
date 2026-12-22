@@ -8,12 +8,21 @@ use serde::Deserialize;
 pub struct Line {
     pub ms: u64,
     pub text: String,
-    /// Word timings when the lyrics have them (enhanced LRC `<mm:ss.xx>`): (ms, first char index).
-    pub words: Vec<(u64, usize)>,
+    /// Word (or syllable) timings when the lyrics have them; empty = only the line is timed.
+    pub words: Vec<Word>,
+}
+
+/// When one word or syllable is sung, and the character of the line it starts at.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Word {
+    pub ms: u64,
+    /// `None`: until the next word starts.
+    pub end: Option<u64>,
+    pub at: usize,
 }
 
 /// Strip enhanced-LRC word stamps (`<00:12.34>word`) from a line, keeping their timings.
-fn split_word_stamps(text: &str) -> (String, Vec<(u64, usize)>) {
+fn split_word_stamps(text: &str) -> (String, Vec<Word>) {
     let mut clean = String::new();
     let mut words = Vec::new();
     let mut rest = text;
@@ -34,7 +43,7 @@ fn split_word_stamps(text: &str) -> (String, Vec<(u64, usize)>) {
     let words = words
         .into_iter()
         .enumerate()
-        .filter_map(|(k, (ms, _))| starts.get(k).map(|c| (ms, *c)))
+        .filter_map(|(k, (ms, _))| starts.get(k).map(|c| Word { ms, end: None, at: *c }))
         .collect();
     (text, words)
 }
@@ -74,6 +83,94 @@ struct LrcRecord {
     plain_lyrics: Option<String>,
     #[serde(rename = "syncedLyrics")]
     synced_lyrics: Option<String>,
+    /// LRCLIB's own format (YAML): the only one that carries word timings.
+    lyricsfile: Option<String>,
+    #[serde(rename = "hasWordSync")]
+    has_word_sync: bool,
+}
+
+/// A YAML scalar as LRCLIB writes them: plain, 'single' or "double" quoted.
+fn yaml_text(v: &str) -> String {
+    let v = v.trim();
+    if v.len() >= 2 && v.starts_with('"') && v.ends_with('"') {
+        // Double-quoted YAML strings are JSON strings for everything lyrics use.
+        return serde_json::from_str(v).unwrap_or_else(|_| v[1..v.len() - 1].to_string());
+    }
+    if v.len() >= 2 && v.starts_with('\'') && v.ends_with('\'') {
+        return v[1..v.len() - 1].replace("''", "'");
+    }
+    v.to_string()
+}
+
+/// Read LRCLIB's `lyricsfile`: lines with their words, each with a start and an end.
+fn parse_lyricsfile(yaml: &str) -> Vec<Line> {
+    #[derive(Default)]
+    struct Item {
+        text: String,
+        start: Option<u64>,
+        end: Option<u64>,
+        words: Vec<Item>,
+    }
+    let mut items: Vec<Item> = Vec::new();
+    let mut in_lines = false;
+    for raw in yaml.lines() {
+        if !raw.starts_with([' ', '-']) {
+            in_lines = raw.trim_end() == "lines:";
+            continue;
+        }
+        if !in_lines {
+            continue;
+        }
+        let indent = raw.len() - raw.trim_start().len();
+        let row = raw.trim();
+        let (new, row) = match row.strip_prefix("- ") {
+            Some(r) => (true, r.trim_start()),
+            None => (false, row),
+        };
+        // Lines are the outer list ("- " at the margin), words the list inside them.
+        let word = if new { indent > 0 } else { indent > 2 };
+        if new {
+            let list = if word { items.last_mut().map(|l| &mut l.words) } else { Some(&mut items) };
+            let Some(list) = list else { continue };
+            list.push(Item::default());
+        }
+        let Some(line) = items.last_mut() else { continue };
+        let item = if word { line.words.last_mut() } else { Some(line) };
+        let (Some(item), Some((key, v))) = (item, row.split_once(':')) else { continue };
+        match key {
+            "text" => item.text = yaml_text(v),
+            "start_ms" => item.start = v.trim().parse().ok(),
+            "end_ms" => item.end = v.trim().parse().ok(),
+            _ => {}
+        }
+    }
+    let mut out: Vec<Line> = Vec::new();
+    let mut last_end: Option<u64> = None;
+    for it in items {
+        let Some(ms) = it.start else { continue };
+        // A long silence between lines is an instrumental break (shown as dots).
+        if last_end.is_some_and(|e| ms > e + 5000) && out.last().is_some_and(|l: &Line| !l.text.is_empty()) {
+            out.push(Line { ms: last_end.unwrap_or(ms), text: String::new(), words: vec![] });
+        }
+        last_end = it.end;
+        let (mut text, mut words) = (String::new(), Vec::new());
+        for w in &it.words {
+            let part = if text.is_empty() || text.ends_with(' ') { w.text.trim_start() } else { &w.text };
+            let lead = part.chars().take_while(|c| c.is_whitespace()).count();
+            if let Some(ms) = w.start.filter(|_| !part.trim().is_empty()) {
+                words.push(Word { ms, end: w.end, at: text.chars().count() + lead });
+            }
+            text.push_str(part);
+        }
+        match words.last_mut() {
+            // Most files give words a start only; the last one lasts until its line ends.
+            Some(w) => w.end = w.end.or(it.end),
+            None => text = it.text,
+        }
+        out.push(Line { ms, text: text.trim().to_string(), words });
+    }
+    out.sort_by_key(|l| l.ms);
+    out
 }
 
 /// Parse LRC text: `[mm:ss.xx] line`, multiple timestamps per line allowed, metadata tags ignored.
@@ -129,6 +226,12 @@ pub fn current_line(lines: &[Line], ms: u64) -> Option<usize> {
 }
 
 fn to_lyrics(rec: LrcRecord) -> Lyrics {
+    if rec.has_word_sync && let Some(f) = rec.lyricsfile.as_deref() {
+        let lines = parse_lyricsfile(f);
+        if lines.iter().any(|l| !l.words.is_empty()) {
+            return Lyrics::Synced(lines);
+        }
+    }
     if let Some(s) = rec.synced_lyrics.as_deref() {
         let lines = parse_lrc(s);
         if lines.iter().any(|l| !l.text.is_empty()) {
@@ -168,43 +271,74 @@ fn lrclib_get(shield: &Shield, path: &str, query: &[(&str, &str)]) -> Result<Opt
 /// Look up lyrics for a track. `duration_ms` is used to pick the right version.
 pub fn fetch(shield: &Shield, title: &str, artist: &str, album: &str, duration_ms: u64) -> Result<Lyrics, String> {
     let dur = (duration_ms / 1000).to_string();
-    if let Some(body) = lrclib_get(
-        shield,
-        "/api/get",
-        &[("track_name", title), ("artist_name", artist), ("album_name", album), ("duration", &dur)],
-    )?
-        && let Ok(rec) = serde_json::from_str::<LrcRecord>(&body) {
+    let mut exact = None;
+    if duration_ms > 0
+        && let Some(body) = lrclib_get(shield, "/api/get", &[("track_name", title), ("artist_name", artist), ("album_name", album), ("duration", &dur)])?
+        && let Ok(rec) = serde_json::from_str::<LrcRecord>(&body)
+    {
+        if rec.has_word_sync || rec.instrumental {
             let l = to_lyrics(rec);
             if !matches!(l, Lyrics::NotFound) {
                 return Ok(l);
             }
+        } else {
+            exact = Some(rec);
         }
-    // Fall back to search; only accept results whose length matches within 3 seconds,
-    // so we never show lyrics for a different song.
-    let Some(body) = lrclib_get(shield, "/api/search", &[("track_name", title), ("artist_name", artist)])? else {
-        return Ok(Lyrics::NotFound);
-    };
-    let recs: Vec<LrcRecord> = serde_json::from_str(&body).unwrap_or_default();
+    }
+    // Other uploads of the same song: one may have word timings, or fit this version better.
+    let plain_title = strip_feat(title);
+    let q = format!("{artist} {plain_title}");
+    let mut recs: Vec<LrcRecord> = Vec::new();
+    for query in [&[("track_name", plain_title.as_str()), ("artist_name", artist)][..], &[("q", q.trim())][..]] {
+        match lrclib_get(shield, "/api/search", query) {
+            Ok(body) => recs = body.and_then(|b| serde_json::from_str(&b).ok()).unwrap_or_default(),
+            Err(e) if exact.is_none() => return Err(e),
+            Err(_) => {}
+        }
+        if !recs.is_empty() {
+            break;
+        }
+    }
+    Ok(pick(exact, recs, title, artist, duration_ms))
+}
+
+/// The best lyrics for this version of the song. Timings are only used from a version of the
+/// same length (within 3 seconds); from any other version the words are shown without timing.
+fn pick(exact: Option<LrcRecord>, found: Vec<LrcRecord>, title: &str, artist: &str, duration_ms: u64) -> Lyrics {
+    use crate::free::normalize;
+    let (want, by) = (normalize(title), normalize(artist));
     let target = duration_ms as f64 / 1000.0;
-    let mut candidates: Vec<LrcRecord> = recs
+    let off = |r: &LrcRecord| (r.duration - target).abs();
+    let mut recs: Vec<LrcRecord> = found
         .into_iter()
-        .filter(|r| (r.duration - target).abs() <= 3.0)
-        .filter(|r| r.track_name.to_lowercase().contains(&strip_feat(title).to_lowercase()))
-        .filter(|r| r.artist_name.to_lowercase().contains(&artist.to_lowercase()) || artist.is_empty())
+        .filter(|r| !want.is_empty() && normalize(&r.track_name).contains(&want))
+        .filter(|r| {
+            let a = normalize(&r.artist_name);
+            by.is_empty() || a.contains(&by) || !a.is_empty() && by.contains(&a)
+        })
+        .chain(exact)
         .collect();
-    candidates.sort_by_key(|r| (r.synced_lyrics.is_none(), r.plain_lyrics.is_none()));
-    Ok(candidates.into_iter().next().map(to_lyrics).unwrap_or(Lyrics::NotFound))
+    recs.sort_by(|a, b| {
+        let key = |r: &LrcRecord| (off(r) > 3.0, off(r) > 1.5, !r.has_word_sync, r.synced_lyrics.is_none(), r.plain_lyrics.is_none(), normalize(&r.track_name) != want);
+        key(a).cmp(&key(b)).then(off(a).total_cmp(&off(b)))
+    });
+    for r in recs {
+        let fits = off(&r) <= 3.0;
+        match to_lyrics(r) {
+            Lyrics::NotFound => {}
+            Lyrics::Instrumental if !fits => {}
+            l @ Lyrics::Synced(_) if !fits => return Lyrics::Plain(l.full_text()),
+            l => return l,
+        }
+    }
+    Lyrics::NotFound
 }
 
 /// "Song (feat. X) - Remastered 2011" → "Song"
 pub fn strip_feat(title: &str) -> String {
-    let mut t = title;
-    for sep in [" (feat", " (with", " [feat", " - "] {
-        if let Some(i) = t.find(sep) {
-            t = &t[..i];
-        }
-    }
-    t.trim().to_string()
+    let lower = title.to_ascii_lowercase(); // same byte positions as `title`
+    let end = [" (feat", " (ft", " (with", " [feat", " [ft", " feat. ", " ft. ", " - "].iter().filter_map(|sep| lower.find(sep)).min().unwrap_or(title.len());
+    title[..end].trim().to_string()
 }
 
 #[cfg(test)]
@@ -237,8 +371,55 @@ mod tests {
     fn word_stamps() {
         let l = parse_lrc("[00:10.00]<00:10.00>Hold <00:10.40>on <00:11.00>tight");
         assert_eq!(l[0].text, "Hold on tight");
-        assert_eq!(l[0].words, vec![(10_000, 0), (10_400, 5), (11_000, 8)]);
+        assert_eq!(l[0].words, [(10_000, 0), (10_400, 5), (11_000, 8)].map(|(ms, at)| Word { ms, end: None, at }).to_vec());
         assert!(parse_lrc("[00:01.00]plain line")[0].words.is_empty());
+    }
+
+    /// Needs the network: `cargo test live_lyrics -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn live_lyrics() {
+        let shield = Shield::new(Default::default(), true);
+        for (t, a, d) in [("Blinding Lights", "The Weeknd", 200_040), ("Blinding Lights", "The Weeknd", 263_000), ("Someone Like You", "Adele", 285_000), ("I Will Always Love You", "Whitney Houston", 271_000), ("bad guy", "Billie Eilish", 194_000), ("Doja", "Central Cee", 97_000), ("Levitating (feat. DaBaby)", "Dua Lipa", 203_000)] {
+            match fetch(&shield, t, a, "", d) {
+                Ok(Lyrics::Synced(l)) => {
+                    let words: Vec<_> = l.iter().flat_map(|l| &l.words).collect();
+                    let held = l.iter().flat_map(|l| l.words.iter().map(move |w| (w, &l.text))).filter(|(w, _)| w.end.unwrap_or(w.ms) - w.ms >= 1200).map(|(w, t)| t.chars().skip(w.at).take_while(|c| *c != ' ').collect::<String>()).take(8).collect::<Vec<_>>();
+                    println!("{t} {d}: {} lines, {} timed words, held: {held:?}", l.len(), words.len());
+                }
+                r => println!("{t} {d}: {}", format!("{r:?}").chars().take(40).collect::<String>()),
+            }
+        }
+    }
+
+    const FILE: &str = "version: \"1.0\"\nmetadata:\n  title: X\nlines:\n- text: \"I've long enough \"\n  start_ms: 1000\n  end_ms: 3000\n  words:\n  - text: \"I've \"\n    start_ms: 1000\n    end_ms: 1200\n  - text: \"long \"\n    start_ms: 1200\n    end_ms: 1500\n  - text: e\n    start_ms: 1600\n    end_ms: 1700\n  - text: \"nough \"\n    start_ms: 1700\n    end_ms: 3000\n- text: 'it''s over'\n  start_ms: 20000\n  end_ms: 21000\nplain: |\n  - text: no\n";
+
+    #[test]
+    fn lyricsfile_words() {
+        let l = parse_lyricsfile(FILE);
+        assert_eq!(l.iter().map(|l| (l.ms, l.text.as_str())).collect::<Vec<_>>(), [(1000, "I've long enough"), (3000, ""), (20_000, "it's over")]);
+        assert_eq!(l[0].words.iter().map(|w| (w.ms, w.at)).collect::<Vec<_>>(), [(1000, 0), (1200, 5), (1600, 10), (1700, 11)]);
+        assert_eq!(l[0].words[1].end, Some(1500));
+        assert!(l[2].words.is_empty());
+    }
+
+    #[test]
+    fn picks_the_version_that_fits() {
+        let rec = |duration: f64, words: bool, text: &str| LrcRecord {
+            track_name: "Song".into(),
+            artist_name: "Singer".into(),
+            duration,
+            synced_lyrics: Some(format!("[00:01.00]{text}")),
+            has_word_sync: words,
+            lyricsfile: words.then(|| FILE.to_string()),
+            ..Default::default()
+        };
+        // Word timings beat line timings at the same length, and a different-length version loses.
+        let l = pick(Some(rec(200.0, false, "lines")), vec![rec(263.0, true, "video"), rec(200.0, true, "words")], "Song (feat. X)", "Singer", 200_400);
+        assert!(matches!(l, Lyrics::Synced(l) if l[0].words.len() == 4));
+        // Nothing of the right length: the words, without pretending they're in time.
+        assert!(matches!(pick(None, vec![rec(200.0, true, "x")], "Song", "Singer", 263_000), Lyrics::Plain(_)));
+        assert!(matches!(pick(None, vec![rec(200.0, true, "x")], "Other", "Singer", 200_000), Lyrics::NotFound));
     }
 
     #[test]
@@ -264,5 +445,6 @@ mod tests {
     fn strips_featuring() {
         assert_eq!(strip_feat("Song (feat. X)"), "Song");
         assert_eq!(strip_feat("Song - Remastered 2011"), "Song");
+        assert_eq!(strip_feat("Song ft. X"), "Song");
     }
 }

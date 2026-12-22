@@ -20,8 +20,9 @@ pub enum Repeat {
     One,
 }
 
-/// The song's bytes and its volume-levelling gain.
-type Loaded = Result<(free::Media, f32), String>;
+/// The song's bytes, its volume-levelling gain, and the version that replaced it (when the
+/// original upload can't be played).
+type Loaded = Result<(free::Media, f32, Option<FreeTrack>), String>;
 
 /// What plays after the current song: the first "Add to queue" song, or a list position.
 #[derive(Clone, Copy)]
@@ -49,6 +50,10 @@ pub struct LocalPlayer {
     /// What was actually decoded, e.g. "MP3 · 44.1 kHz · stereo".
     pub format: Option<String>,
     pub errors: Vec<String>,
+    /// Songs whose upload didn't work and the one now used instead: (old URI, new song).
+    pub swaps: Vec<(String, FreeTrack)>,
+    /// Songs in a row that couldn't be played and were skipped.
+    skipped: u32,
     pub context: Option<String>,
     /// Effects shared with the audio thread (EQ, karaoke, visualizer tap).
     pub fx: Arc<crate::dsp::Shared>,
@@ -59,7 +64,7 @@ pub struct LocalPlayer {
     fade: Arc<crate::dsp::FadeOut>,
     total: Option<Duration>,
     rate: u32,
-    /// The next song, fetched early for a crossfade.
+    /// The next song, fetched early: for a crossfade, or because YouTube songs take a while to arrive.
     preload: Option<(NextUp, FreeTrack, Promise<Loaded>)>,
     /// The previous song while it fades out.
     fading: Option<(rodio::Player, std::time::Instant)>,
@@ -73,7 +78,7 @@ pub fn gain(percent: u32) -> f32 {
 }
 
 /// Seekable with a known size, or rodio only seeks forwards (clicking back in a song fails).
-fn decoder(media: &free::Media) -> Result<rodio::Decoder<free::MediaReader>, String> {
+pub fn decoder(media: &free::Media) -> Result<rodio::Decoder<free::MediaReader>, String> {
     let mut builder = rodio::Decoder::builder().with_data(media.open()?).with_seekable(true);
     if let Some(len) = media.len() {
         builder = builder.with_byte_len(len);
@@ -99,6 +104,8 @@ impl LocalPlayer {
             volume,
             format: None,
             errors: Vec::new(),
+            swaps: Vec::new(),
+            skipped: 0,
             context: None,
             fx: Arc::new(crate::dsp::Shared::default()),
             level: false,
@@ -114,9 +121,9 @@ impl LocalPlayer {
     fn fetch(shield: &Arc<Shield>, ctx: &egui::Context, t: FreeTrack, level: bool) -> Promise<Loaded> {
         let shield = shield.clone();
         spawn(ctx, move || {
-            let media = free::fetch_audio(&shield, &t)?;
+            let (media, swap) = free::fetch_playable(&shield, &t)?;
             let gain = if level { crate::dsp::level_gain(&media) } else { 1.0 };
-            Ok((media, gain))
+            Ok((media, gain, swap))
         })
     }
 
@@ -126,6 +133,16 @@ impl LocalPlayer {
         let ch = dec.channels().get();
         self.rate = dec.sample_rate().get();
         self.total = dec.total_duration();
+        // YouTube lists whole seconds, or nothing: use the real length (lyrics are matched by it).
+        if let (Some(t), Some(d)) = (self.current.as_mut().filter(|t| t.source == free::Source::YouTube), self.total) {
+            // (A video file's reported length can be nonsense: only believe one close to YouTube's.)
+            let real = d.as_millis() as u64;
+            if t.duration_ms == 0 || real.abs_diff(t.duration_ms) < 3000 {
+                t.duration_ms = real;
+            } else {
+                self.total = None;
+            }
+        }
         let khz = self.rate as f32 / 1000.0;
         let (codec, lossless) = match self.current.as_ref() {
             Some(t) if t.source == free::Source::Local => (crate::localfiles::codec(&t.id), crate::localfiles::is_lossless(&t.id)),
@@ -136,6 +153,16 @@ impl LocalPlayer {
         self.format = Some(format!("{codec} · {khz:.1} kHz · {}{tail}", if ch >= 2 { "stereo" } else { "mono" }));
         self.fade = crate::dsp::FadeOut::new();
         Ok(crate::dsp::Fx::new(dec, self.fx.clone(), gain, fade_in, self.fade.clone()))
+    }
+
+    /// Another upload took a song's place: use it from now on.
+    fn swap(&mut self, new: Option<FreeTrack>) {
+        let (Some(new), Some(old)) = (new, self.current.as_ref().map(|t| t.uri())) else { return };
+        for t in self.list.iter_mut().filter(|t| t.uri() == old) {
+            *t = new.clone();
+        }
+        self.current = Some(new.clone());
+        self.swaps.push((old, new));
     }
 
     fn peek_next(&self) -> Option<(NextUp, FreeTrack)> {
@@ -219,6 +246,7 @@ impl LocalPlayer {
         }
         let start = start.min(list.len() - 1);
         self.list = list;
+        self.skipped = 0;
         self.context = context;
         self.make_order(start);
         let t = self.list[self.order[self.pos.unwrap_or(0)]].clone();
@@ -232,14 +260,17 @@ impl LocalPlayer {
         if let Some(p) = &self.player {
             p.clear();
         }
+        // Already fetched as "next"? Then it starts at once.
+        let ready = self.preload.take().filter(|(_, n, p)| n.uri() == t.uri() && !matches!(p.ready(), Some(Err(_)))).map(|(.., p)| p);
+        ctx.request_repaint();
         // A manual change ends any crossfade in progress.
-        self.preload = None;
         self.fading = None;
         self.generation += 1;
         self.format = None;
         self.current = Some(t.clone());
         self.wants_play = true;
-        self.loading = Some((self.generation, Self::fetch(shield, ctx, t, self.level)));
+        let level = self.level;
+        self.loading = Some((self.generation, ready.unwrap_or_else(|| Self::fetch(shield, ctx, t, level))));
     }
 
     /// Advance; `auto` is true when the previous song simply ended.
@@ -345,8 +376,13 @@ impl LocalPlayer {
                 self.loading = None;
                 if job == self.generation {
                     changed = true;
-                    match result.and_then(|(bytes, gain)| self.prepare(bytes, gain, Duration::ZERO)) {
+                    let result = result.and_then(|(bytes, gain, swap)| {
+                        self.swap(swap);
+                        self.prepare(bytes, gain, Duration::ZERO)
+                    });
+                    match result {
                         Ok(dec) => {
+                            self.skipped = 0;
                             self.set_volume(self.volume);
                             if let Some(pl) = &self.player {
                                 pl.append(dec);
@@ -359,8 +395,15 @@ impl LocalPlayer {
                         }
                         Err(e) => {
                             let title = self.current.as_ref().map(|t| t.title.clone()).unwrap_or_default();
-                            self.errors.push(format!("Couldn't play “{title}”. {e}"));
-                            self.wants_play = false;
+                            // One bad song shouldn't stop the music; a broken connection would skip everything.
+                            let skip = self.wants_play && self.skipped < 3 && self.repeat != Repeat::One && crate::ytdlp::is_video_problem(&e) && self.peek_next().is_some();
+                            self.errors.push(format!("Couldn't play “{title}”{}. {e}", if skip { ", so it was skipped" } else { "" }));
+                            if skip {
+                                self.skipped += 1;
+                                self.next(ctx, shield, false);
+                            } else {
+                                self.wants_play = false;
+                            }
                         }
                     }
                 }
@@ -387,32 +430,37 @@ impl LocalPlayer {
         if self.fading.as_ref().is_some_and(|(_, at)| at.elapsed() > Duration::from_secs(self.crossfade as u64 + 1)) {
             self.fading = None;
         }
-        if self.crossfade == 0 || !self.wants_play || self.loading.is_some() || self.player.as_ref().is_none_or(|p| p.empty()) {
+        if !self.wants_play || self.loading.is_some() || self.player.as_ref().is_none_or(|p| p.empty()) {
             return false;
+        }
+        // Shuffle, repeat or the queue may have changed what's next since it was fetched.
+        let next = self.peek_next();
+        match (&mut self.preload, &next) {
+            (Some((nx, t, _)), Some((n, want))) if t.uri() == want.uri() => *nx = *n,
+            (p, _) => *p = None,
         }
         let total = self.total.map(|d| d.as_millis() as u64).or(self.current.as_ref().map(|t| t.duration_ms)).unwrap_or(0);
         let cf = self.crossfade as u64 * 1000;
         let pos = self.progress_ms();
-        if total < cf * 3 || pos > total {
-            return false; // too short to crossfade
+        let left = total.saturating_sub(pos);
+        if self.preload.is_none()
+            && let Some((nx, t)) = next
+            && (t.source == free::Source::YouTube && pos > 8_000 || self.crossfade > 0 && total >= cf * 3 && left <= cf + 8_000)
+        {
+            let p = Self::fetch(shield, ctx, t.clone(), self.level);
+            self.preload = Some((nx, t, p));
         }
-        let left = total - pos;
-        if self.preload.is_none() && left <= cf + 8_000 {
-            if let Some((nx, t)) = self.peek_next() {
-                let p = Self::fetch(shield, ctx, t.clone(), self.level);
-                self.preload = Some((nx, t, p));
-            }
+        if self.crossfade == 0 || total < cf * 3 || pos > total {
+            return false; // off, or too short to crossfade
         }
         if left > cf {
             ctx.request_repaint_after(Duration::from_millis(250));
             return false;
         }
         let Some((nx, t, p)) = self.preload.take() else { return false };
-        let Some(Ok((bytes, gain))) = p.ready().cloned() else {
-            // Not downloaded in time: keep waiting; the normal change happens at the end.
-            if p.ready().is_none() {
-                self.preload = Some((nx, t, p));
-            }
+        let Some(Ok((bytes, gain, swap))) = p.ready().cloned() else {
+            // Not downloaded in time, or it failed: the normal change happens at the end.
+            self.preload = Some((nx, t, p));
             return false;
         };
         let Some(sink) = &self.sink else { return false };
@@ -430,6 +478,7 @@ impl LocalPlayer {
             NextUp::At(i) => self.pos = Some(i),
         }
         self.current = Some(t);
+        self.swap(swap);
         // …while the next one fades in on its own player.
         match self.prepare(bytes, gain, Duration::from_secs(self.crossfade as u64)) {
             Ok(src) => {

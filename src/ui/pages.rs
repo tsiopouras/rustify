@@ -222,7 +222,7 @@ fn now_playing_hero(app: &mut App, ui: &mut Ui) {
     c.label(RichText::new(t.artist_line()).font(theme::medium(14.0)).color(with_alpha(white, 0.8)));
     // The line being sung right now, when lyrics are loaded.
     if let Some(Some(Ok(crate::lyrics::Lyrics::Synced(lines)))) = app.lyrics.as_ref().filter(|(id, _)| *id == t.uri).map(|(_, p)| p.ready()) {
-        let pos = (app.player.progress_ms() as i64 + app.s.lyrics_offset_ms + 150).max(0) as u64;
+        let pos = crate::ui::nowplaying::lyric_pos(app);
         if let Some(i) = crate::lyrics::current_line(lines, pos).filter(|&i| !lines[i].text.is_empty()) {
             c.add(egui::Label::new(RichText::new(format!("“{}”", lines[i].text)).font(theme::bold(13.5)).color(with_alpha(white, 0.9))).truncate());
         }

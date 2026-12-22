@@ -12,7 +12,7 @@ use egui_phosphor::regular as icon;
 
 /// Where Free mode's songs come from right now, for labels: "Audius and YouTube", "YouTube", …
 fn sources() -> &'static str {
-    match (free::audius_on(), free::ytdlp().is_some()) {
+    match (free::audius_on(), crate::ytdlp::path().is_some()) {
         (true, true) => "Audius and YouTube",
         (false, true) => "YouTube",
         (true, false) => "Audius",
