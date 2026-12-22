@@ -86,7 +86,7 @@ Rustify is a music player for your **real Spotify account**, for **Windows, macO
 
 ### 1. Download
 
-Download from **[rustify.pages.dev](https://rustify.pages.dev)**:
+Download from **[getrustify.pages.dev](https://getrustify.pages.dev)**:
 
 - **Windows:** `Rustify.exe`. Run it; there's no installer. Windows SmartScreen may warn about a new, unsigned app: choose **More info → Run anyway**.
 - **macOS:** `Rustify-macOS.zip` (macOS 11 or newer, one app for Apple Silicon and Intel). Unzip, drag **Rustify** to Applications, then right-click it → **Open** the first time, because the app isn't notarized by Apple.
