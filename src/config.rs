@@ -334,6 +334,12 @@ pub struct Settings {
     pub audius: bool,
     /// yt-dlp uses this browser's YouTube sign-in ("" = none): private playlists, Liked Music.
     pub ytdlp_cookies: String,
+    /// PC: hand YouTube songs to phones that know `phone_code`.
+    pub phone_stream: bool,
+    pub phone_code: String,
+    /// Phone: the code of the PC that fetches YouTube songs, and its address if it can't be found.
+    pub pc_code: String,
+    pub pc_address: String,
     /// The latest year whose Rustify Rewind has been opened (hides the Home banner).
     pub rewind_seen: i32,
     /// Scrobbling (empty = not connected).
@@ -420,6 +426,10 @@ impl Default for Settings {
             ytdlp_path: String::new(),
             audius: true,
             ytdlp_cookies: String::new(),
+            phone_stream: false,
+            phone_code: String::new(),
+            pc_code: String::new(),
+            pc_address: String::new(),
             rewind_seen: 0,
             listenbrainz_token: String::new(),
             listenbrainz_user: String::new(),

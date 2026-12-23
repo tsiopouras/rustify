@@ -77,6 +77,7 @@ Rustify is a music player for your **real Spotify account**, for **Windows, macO
 - **Feels native on Windows**: song, cover and controls in the volume popup and on the lock screen, plus previous/play/next buttons on the taskbar thumbnail.
 - **Free mode (no Premium needed)**: full-length songs from [Audius](https://audius.co), streamed and played by Rustify itself. Playlists and Liked Songs are stored on your computer. Full songs only, never previews.
 - **YouTube bridge (optional, personal use):** with [yt-dlp](https://github.com/yt-dlp/yt-dlp), Free mode also searches and plays YouTube. Playlists from YouTube import as they are; playlists from anywhere else are matched song by song to the right upload (artist, title and length). If an upload stops working, Rustify finds another one and updates your playlist. It's off by default and nothing is bundled: **Settings → Music source → Set up** downloads yt-dlp and Deno (which YouTube now needs) from their official GitHub releases, checks them against the published checksums and keeps yt-dlp up to date. YouTube's terms don't allow downloading.
+- **YouTube on your phone, through your PC:** Rustify on Windows, macOS or Linux finds YouTube songs with yt-dlp and streams them to Rustify on Android. Turn on “Stream to my phone” on the PC (Settings → Music source) and type its pairing code on the phone; they find each other on your Wi-Fi. Every request and answer is signed with the code, and played songs are kept on the phone.
 - **Import playlists** from Spotify, Apple Music, YouTube Music, SoundCloud, Deezer, Audius, Amazon Music or any CSV / song list: pick the app, then paste a link or drop a CSV file.
 - **Search**: songs, artists, albums, playlists and podcasts; recent searches; paste any Spotify link to open it.
 - **Your Library**: grid or list, sorting, filtering, pinning, and per-playlist song order (newest first, title, artist and more).
@@ -111,7 +112,7 @@ Download from **[getrustify.pages.dev](https://getrustify.pages.dev)**:
 
 **macOS and Linux differences:** the same app, built from the same Rust code. In Spotify mode Rustify drives the Spotify app or another Spotify Connect device, because the in-app player needs the Edge engine that only Windows ships. Free mode, your own files and the YouTube bridge play inside Rustify. Lock-screen media controls are Windows-only for now; Rustify's global shortcuts work everywhere.
 
-**Android differences:** the phone layout has tabs at the bottom and a mini player above them; everything else is the same app. In Spotify mode Rustify drives the **Spotify app** on your phone, because Spotify's in-app player (the Web Playback SDK) only runs on computers. Free mode plays inside Rustify. Desktop-only extras are left out: media keys, start with Windows, Discord status and the YouTube bridge.
+**Android differences:** the phone layout has tabs at the bottom and a mini player above them; everything else is the same app. In Spotify mode Rustify drives the **Spotify app** on your phone, because Spotify's in-app player (the Web Playback SDK) only runs on computers. Free mode plays inside Rustify. YouTube comes through your PC (see above), because yt-dlp can't run on a phone. Desktop-only extras are left out: media keys, start with Windows and Discord status.
 
 ### 2. Pick how you listen
 

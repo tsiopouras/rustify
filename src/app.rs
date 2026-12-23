@@ -434,6 +434,10 @@ pub struct App {
     pub ytdlp_found: Option<std::path::PathBuf>,
     /// yt-dlp being downloaded or updated; true when the user asked for it (then say how it went).
     pub ytdlp_setup: Option<(bool, poll_promise::Promise<Result<(), String>>)>,
+    /// PC: why streaming to the phone couldn't start.
+    pub phone_stream_error: Option<String>,
+    /// Phone: the last look for the linked PC (its name, or what's wrong).
+    pub pc_check: Option<poll_promise::Promise<Result<String, String>>>,
     web_started: Instant,
     web_idle: Option<Instant>,
     web_token: Option<Promise<ApiResult<String>>>,
@@ -594,6 +598,8 @@ impl App {
             web_log: Vec::new(),
             ytdlp_found: None,
             ytdlp_setup: None,
+            phone_stream_error: None,
+            pc_check: None,
             history: crate::history::History::load(),
             listening: None,
             scrobbler: crate::scrobble::Scrobbler::start(scrobble_shield),
@@ -953,7 +959,7 @@ impl App {
         let setup = crate::doctor::Setup {
             free: self.free_mode(),
             audius: self.s.audius,
-            youtube: self.s.youtube_bridge,
+            youtube: self.s.youtube_bridge || crate::pclink::linked(),
             lyrics: self.s.lyrics_enabled,
             spotify: self.sp.clone(),
             in_app,
@@ -986,6 +992,7 @@ impl App {
             ("Spotify inside Rustify", format!("{} ({:?})", yes(self.s.in_app_playback), self.web_state)),
             ("Audius", yes(self.s.audius)),
             ("YouTube bridge", format!("{}, yt-dlp {}, Deno {}", yes(self.s.youtube_bridge), if self.ytdlp_found.is_some() { "found" } else { "missing" }, if crate::ytdlp::has_deno() { "found" } else { "missing" })),
+            ("Stream to phone / from PC", format!("{} / {}", yes(self.s.phone_stream), yes(crate::pclink::linked()))),
             ("Crossfade", format!("{} s", self.s.crossfade_secs)),
             ("Equaliser / karaoke", format!("{} / {}", yes(self.s.eq_on), yes(self.s.karaoke))),
         ])
@@ -1341,11 +1348,34 @@ impl App {
         }
     }
 
+    /// A phone gets YouTube from a linked PC; everything else runs yt-dlp itself.
+    pub fn is_phone(&self) -> bool {
+        cfg!(target_os = "android") || phone_test()
+    }
+
+    /// Phone: link to the PC with this code and see if it answers.
+    pub fn link_pc(&mut self, ctx: &egui::Context, code: String, address: String) {
+        (self.s.pc_code, self.s.pc_address) = (code, address);
+        self.dirty = true;
+        self.apply_youtube_bridge();
+        self.pc_check = Some(spawn(ctx, crate::pclink::hello));
+    }
+
     /// Point Free mode at yt-dlp (or nowhere) after the YouTube bridge settings change.
     pub fn apply_youtube_bridge(&mut self) {
         self.ytdlp_found = if self.s.youtube_bridge { crate::ytdlp::locate(&self.s.ytdlp_path) } else { None };
         crate::ytdlp::set_path(self.ytdlp_found.clone());
         crate::ytdlp::set_cookies(&self.s.ytdlp_cookies);
+        if self.is_phone() {
+            crate::pclink::link(&self.s.pc_code, &self.s.pc_address);
+        } else {
+            if self.s.phone_stream && !crate::pclink::valid_code(&self.s.phone_code) {
+                self.s.phone_code = crate::pclink::new_code();
+                self.dirty = true;
+            }
+            let on = self.s.phone_stream && self.s.youtube_bridge;
+            self.phone_stream_error = crate::pclink::serve(on.then_some(self.s.phone_code.as_str())).err();
+        }
         free::set_audius(self.s.audius);
         self.free_results.clear();
         self.free_trending = None;

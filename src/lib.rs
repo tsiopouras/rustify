@@ -18,6 +18,7 @@ mod localfiles;
 mod lyrics;
 mod market;
 mod net;
+mod pclink;
 mod player;
 mod report;
 mod romaji;

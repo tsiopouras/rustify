@@ -82,6 +82,12 @@ fn sound() -> Outcome {
 
 fn youtube(shield: &Shield) -> Outcome {
     let search = || crate::free::youtube_search("never gonna give you up", 1).and_then(|v| if v.is_empty() { Err("YouTube returned nothing".into()) } else { Ok(()) });
+    if crate::pclink::linked() {
+        return match crate::pclink::hello().and_then(|name| search().map(|_| name)) {
+            Ok(name) => (Verdict::Good, format!("{name} answers, and YouTube works there.")),
+            Err(e) => (Verdict::Bad, e),
+        };
+    }
     let first = if crate::ytdlp::path().is_none() {
         Err("yt-dlp isn't installed".to_string())
     } else if !crate::ytdlp::has_deno() {

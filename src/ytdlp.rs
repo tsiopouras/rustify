@@ -6,6 +6,7 @@
 
 use crate::config::config_dir;
 use crate::net::Shield;
+use serde_json::json;
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -23,6 +24,27 @@ pub fn set_path(path: Option<PathBuf>) {
 
 pub fn path() -> Option<PathBuf> {
     YTDLP.lock().clone()
+}
+
+/// Can YouTube be used: with yt-dlp here, or through the PC this phone is linked to?
+pub fn ready() -> bool {
+    path().is_some() || crate::pclink::linked()
+}
+
+/// The first `n` videos for a search, as yt-dlp's JSON lines.
+pub fn search(n: usize, q: &str) -> Result<Vec<u8>, String> {
+    if crate::pclink::linked() {
+        return crate::pclink::ask(json!({ "do": "search", "n": n, "q": q }));
+    }
+    run_once(&["--flat-playlist", "--dump-json", &format!("ytsearch{n}:{q}")], "").map_err(|e| explain(&e))
+}
+
+/// A playlist or video page, as yt-dlp's JSON.
+pub fn playlist(link: &str) -> Result<Vec<u8>, String> {
+    if crate::pclink::linked() {
+        return crate::pclink::ask(json!({ "do": "playlist", "link": link }));
+    }
+    run_maybe_signed_in(&["--flat-playlist", "--dump-single-json", link])
 }
 
 /// Settings: let yt-dlp use this browser's YouTube sign-in (private playlists, age limits).
@@ -106,15 +128,10 @@ fn run_once(args: &[&str], cookies: &str) -> Result<Vec<u8>, String> {
     Err(last.trim_start_matches("ERROR: ").to_string())
 }
 
-/// Run yt-dlp without signing in.
-pub fn run(args: &[&str]) -> Result<Vec<u8>, String> {
-    run_once(args, "").map_err(|e| explain(&e))
-}
-
 /// Run yt-dlp; if that fails, once more with the browser's YouTube sign-in (when chosen in
 /// Settings). Not the other way round: signed in, YouTube offers fewer audio formats, and a
 /// browser that keeps its cookies locked would break everything.
-pub fn run_maybe_signed_in(args: &[&str]) -> Result<Vec<u8>, String> {
+fn run_maybe_signed_in(args: &[&str]) -> Result<Vec<u8>, String> {
     let cookies = COOKIES.lock().clone();
     match run_once(args, "") {
         Err(_) if !cookies.is_empty() => run_once(args, &cookies),
@@ -158,6 +175,9 @@ const FORMATS: &str = "bestaudio[acodec=mp4a.40.2][protocol=https][audio_channel
 
 /// The sound of a video.
 pub fn audio(id: &str, data_saver: bool) -> Result<Vec<u8>, String> {
+    if crate::pclink::linked() {
+        return crate::pclink::ask(json!({ "do": "audio", "id": id, "saver": data_saver }));
+    }
     let url = format!("https://www.youtube.com/watch?v={id}");
     // (YouTube Premium accounts are offered twice the usual bitrate.)
     let formats = if data_saver { format!("bestaudio[acodec=mp4a.40.2][protocol^=http][abr<=140]/{FORMATS}") } else { FORMATS.to_string() };

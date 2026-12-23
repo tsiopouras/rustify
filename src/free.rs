@@ -268,10 +268,10 @@ pub fn audius_on() -> bool {
     AUDIUS_ON.load(Ordering::Relaxed)
 }
 
-pub const NO_SOURCE: &str = "Every music source is off. Turn on Audius or the YouTube bridge in Settings → Music source.";
+pub const NO_SOURCE: &str = "Every music source is off. Turn on Audius or YouTube in Settings → Music source.";
 
 pub fn search(shield: &Shield, q: &str) -> Result<Vec<FreeTrack>, String> {
-    match (audius_on(), ytdlp::path().is_some()) {
+    match (audius_on(), ytdlp::ready()) {
         (true, false) => return audius_search(shield, q),
         (false, true) => return youtube_search(q, 15),
         (false, false) => return Err(NO_SOURCE.into()),
@@ -280,7 +280,7 @@ pub fn search(shield: &Shield, q: &str) -> Result<Vec<FreeTrack>, String> {
     // Audius and YouTube side by side; Audius first. Either one failing still shows the other.
     let (audius, youtube) = std::thread::scope(|s| {
         let yt = s.spawn(|| youtube_search(q, 8));
-        (audius_search(shield, q), yt.join().unwrap_or_else(|_| Err("yt-dlp stopped".into())))
+        (audius_search(shield, q), yt.join().unwrap_or_else(|_| Err("The YouTube search stopped".into())))
     });
     match (audius, youtube) {
         (Err(e), Err(_)) => Err(e),
@@ -595,7 +595,7 @@ impl Wanted {
 /// else or failing that on Audius. `Err` means the search itself failed, not "no such song".
 pub fn find(shield: &Shield, w: &Wanted) -> Result<Option<FreeTrack>, String> {
     let mut problem = None;
-    if ytdlp::path().is_some() {
+    if ytdlp::ready() {
         match youtube_versions(w, "") {
             Ok(v) if !v.is_empty() => return Ok(v.into_iter().next()),
             Ok(_) => {}
@@ -612,7 +612,7 @@ pub fn find(shield: &Shield, w: &Wanted) -> Result<Option<FreeTrack>, String> {
             }
             Err(e) => problem = problem.or(Some(e)),
         }
-    } else if ytdlp::path().is_none() {
+    } else if !ytdlp::ready() {
         return Err(NO_SOURCE.into());
     }
     problem.map_or(Ok(None), Err)
@@ -739,7 +739,7 @@ fn youtube_entry(v: &Value) -> Option<FreeTrack> {
 
 /// Videos for a search, each with its full title and channel.
 fn youtube_hits(q: &str, n: usize) -> Result<Vec<(FreeTrack, String, String)>, String> {
-    let out = ytdlp::run(&["--flat-playlist", "--dump-json", &format!("ytsearch{n}:{q}")])?;
+    let out = ytdlp::search(n, q)?;
     let s = |v: &Value, k: &str| v[k].as_str().unwrap_or("").to_string();
     Ok(String::from_utf8_lossy(&out)
         .lines()
@@ -767,8 +767,8 @@ fn youtube_link(link: &str) -> String {
 fn youtube_list(link: &str) -> Result<(String, Vec<FreeTrack>, usize), String> {
     let link = youtube_link(link);
     // yt-dlp reads YouTube Music pages itself; if that fails, the same list on youtube.com.
-    let out = match ytdlp::run_maybe_signed_in(&["--flat-playlist", "--dump-single-json", &link]) {
-        Err(e) if link.contains("music.youtube.com") => ytdlp::run_maybe_signed_in(&["--flat-playlist", "--dump-single-json", &link.replace("music.youtube.com", "www.youtube.com")]).map_err(|_| e),
+    let out = match ytdlp::playlist(&link) {
+        Err(e) if link.contains("music.youtube.com") => ytdlp::playlist(&link.replace("music.youtube.com", "www.youtube.com")).map_err(|_| e),
         r => r,
     }
     .map_err(|e| {
@@ -1001,7 +1001,7 @@ pub fn collect(shield: &Shield, sp: Option<&Spotify>, input: &str, progress: &Pr
     // YouTube / YouTube Music / SoundCloud song links (one per line).
     let video_links: Vec<&str> = lines.iter().copied().filter(|l| is_youtube(l) || l.contains("soundcloud.com/")).collect();
     // YouTube bridge: YouTube / YouTube Music videos and playlists come in as themselves.
-    if ytdlp::path().is_some() && !video_links.is_empty() && video_links.len() == lines.len() && video_links.iter().all(|l| is_youtube(l)) {
+    if ytdlp::ready() && !video_links.is_empty() && video_links.len() == lines.len() && video_links.iter().all(|l| is_youtube(l)) {
         progress.total.store(video_links.len(), Ordering::Relaxed);
         let mut name = String::from("Imported from YouTube");
         let mut tracks = Vec::new();

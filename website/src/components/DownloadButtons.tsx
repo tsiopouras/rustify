@@ -119,7 +119,7 @@ const PLATFORMS = {
   macos: { name: 'macOS', url: MAC_URL, size: 'Universal', req: 'macOS 11+ · Apple Silicon & Intel', Icon: MacIcon, points: ['One app for Apple Silicon and Intel Macs', 'Sharp on Retina displays, media keys work', 'Free mode and your own files play in Rustify'] },
   linux: { name: 'Linux', url: LINUX_URL, size: LINUX_SIZE, req: 'x86-64 · glibc 2.30+ · X11 & Wayland', Icon: LinuxIcon, points: ['Ubuntu 20.04+, Debian 11+, Fedora, Arch…', 'One-step installer adds it to your app menu', 'Free mode and your own files play in Rustify'] },
   windows: { name: 'Windows', url: DOWNLOAD_URL, size: EXE_SIZE, req: 'Windows 10 & 11 · 64-bit', Icon: WindowsIcon, points: ['Plays Spotify right inside Rustify', 'Media keys, lock screen and taskbar controls', 'One file, no installer'] },
-  android: { name: 'Android', url: APK_URL, size: APK_SIZE, req: 'Android 8.0+ · 64-bit', Icon: AndroidIcon, points: ['Phone layout with full-screen lyrics', 'Drives the Spotify app, or plays Free mode itself', 'Your stats, Rewind and Shield in your pocket'] },
+  android: { name: 'Android', url: APK_URL, size: APK_SIZE, req: 'Android 8.0+ · 64-bit', Icon: AndroidIcon, points: ['Phone layout with full-screen lyrics', 'Drives the Spotify app, or plays Free mode itself', 'YouTube songs streamed from your PC', 'Your stats, Rewind and Shield in your pocket'] },
 }
 
 /** A light streak that sweeps across a button while it's hovered. */

@@ -139,12 +139,12 @@ function Features() {
 
 /* ---------- New in this version ---------- */
 const FRESH: [string, string][] = [
+  ['YouTube on your phone', 'Your PC finds the song and streams it to Rustify on Android. Pair them once with a code.'],
   ['Marketplace', 'The most popular Spicetify extensions, themes and looks, rebuilt for Rustify.'],
   ['126 themes to pick from', 'Real colours from Dribbblish, Catppuccin, Nord, Comfy and more, plus any theme on GitHub.'],
   ['Cut skipper', 'Jumps over sponsor messages and talking in YouTube uploads.'],
   ['Trash bin & skip rules', 'Never hear a song or artist again. Skip explicit songs, remixes or live versions.'],
   ['Loop & bookmarks', 'Repeat just one part of a song, or save a moment and jump back to it.'],
-  ['Notes & artist stories', 'Write on any song, and read who you are listening to.'],
   ['Cats', 'One dances to the beat, one chases your mouse, one rides the progress bar.'],
   ['Spinning record', 'Covers become a record that turns while the music plays.'],
   ['Phrase to playlist', 'Type a sentence and get songs whose titles spell it out.'],
@@ -273,7 +273,7 @@ function Download() {
         <div className="grid md:grid-cols-2" style={{ gap: '18px', maxWidth: '820px', margin: '60px auto 0', textAlign: 'left' }}>
           {[
             { t: 'Spotify mode', d: 'Your real library. Needs Spotify Premium and a free Spotify developer app (Spotify\'s rule since February 2026). On Windows it plays inside Rustify; on Android, Rustify drives the Spotify app (Spotify\'s in-app player only runs on computers).', link: { href: `${GITHUB_URL}#getting-started`, text: 'Setup guide' } },
-            { t: 'Free mode', d: 'Needs nothing. Full songs from Audius and your own music files, played by Rustify itself, plus the optional YouTube bridge on Windows. Playlists stay on your device.' },
+            { t: 'Free mode', d: 'Needs nothing. Full songs from Audius and your own music files, played by Rustify itself, plus the optional YouTube bridge on your computer, which can stream to your phone too. Playlists stay on your device.' },
           ].map((m, i) => (
             <Reveal key={m.t} delay={0.1 * i} style={{ padding: '26px 26px', borderRadius: '22px', background: 'rgba(0,0,0,0.35)', border: '1px solid rgba(255,255,255,0.12)', backdropFilter: 'blur(14px)' }}>
               <div style={{ fontFamily: serif, fontSize: '20px', fontWeight: 600 }}>{m.t}</div>

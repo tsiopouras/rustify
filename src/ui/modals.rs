@@ -448,7 +448,7 @@ fn import_dialog(app: &mut App, ui: &mut Ui, text: &mut String, job: &mut Option
             step(ui, "•", "Playlists aren't public: export one to a CSV file with TuneMyMusic (free) and drop it here.");
             link = Some(("Open TuneMyMusic", "https://www.tunemymusic.com"));
         }
-        ImportSource::YouTubeMusic if crate::ytdlp::path().is_some() => {
+        ImportSource::YouTubeMusic if crate::ytdlp::ready() => {
             step(ui, "•", "Paste a YouTube or YouTube Music playlist link, or song links one per line.");
             step(ui, "•", "The YouTube bridge reads them with yt-dlp, so whole playlists come in exactly as they are.");
         }

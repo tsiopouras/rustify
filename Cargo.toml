@@ -1,6 +1,6 @@
 [package]
 name = "rustify"
-version = "1.4.2"
+version = "1.5.0"
 edition = "2024"
 description = "Rustify — a premium Spotify-connected desktop music player written in Rust"
 authors = ["Trampis", "Gvnx", "Claude"]

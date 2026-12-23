@@ -12,7 +12,7 @@ use egui_phosphor::regular as icon;
 
 /// Where Free mode's songs come from right now, for labels: "Audius and YouTube", "YouTube", …
 fn sources() -> &'static str {
-    match (free::audius_on(), crate::ytdlp::path().is_some()) {
+    match (free::audius_on(), crate::ytdlp::ready()) {
         (true, true) => "Audius and YouTube",
         (false, true) => "YouTube",
         (true, false) => "Audius",
@@ -31,7 +31,7 @@ fn mode_banner(app: &mut App, ui: &mut Ui) {
         ui.horizontal_wrapped(|ui| {
             ui.label(RichText::new(icon::SPARKLE).size(18.0).color(pal.accent_mid()));
             ui.label(RichText::new("Free mode").font(theme::bold(14.0)).color(pal.text));
-            ui.label(RichText::new(format!("Full-length songs from {} · playlists saved on this computer.", sources())).color(pal.text_dim));
+            ui.label(RichText::new(format!("Full-length songs from {} · playlists saved on this {}.", sources(), if app.phone { "phone" } else { "computer" })).color(pal.text_dim));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if link_label(ui, &pal, "Use Spotify instead", theme::semibold(12.5), pal.accent_mid()).clicked() {
                     app.act(Action::Nav(Route::Settings));
@@ -50,7 +50,7 @@ pub fn home(app: &mut App, ui: &mut Ui) {
     mode_banner(app, ui);
     ui.add_space(12.0);
     super::stats::rewind_banner(app, ui, false);
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         if pill(ui, &pal, &format!("{}  Import a playlist", icon::DOWNLOAD_SIMPLE), true).clicked() {
             app.act(Action::OpenModal(Modal::import));
         }
@@ -136,6 +136,16 @@ pub fn search(app: &mut App, ui: &mut Ui) {
             return;
         }
     };
+    // (With only YouTube on, the error itself is shown.)
+    if crate::pclink::unreachable() {
+        ui.add(egui::Label::new(RichText::new(format!("{}  {} Showing Audius only.", icon::WARNING, crate::pclink::NOT_FOUND)).size(13.0).color(pal.text_dim)).wrap());
+        ui.add_space(4.0);
+        if pill(ui, &pal, "Try again", false).clicked() {
+            crate::pclink::retry();
+            app.free_results.remove(&app.search_query);
+        }
+        ui.add_space(10.0);
+    }
     if list.is_empty() {
         empty_state(ui, &pal, icon::MAGNIFYING_GLASS, &format!("No results for “{}”", app.search_query), &format!("Try different words — Free mode searches {}.", sources()));
         return;
@@ -200,8 +210,11 @@ pub fn collection(app: &mut App, ui: &mut Ui, id: Option<&str>) {
         }
     }
     ui.add_space(12.0);
-    ui.horizontal(|ui| {
-        let size = 200.0;
+    // A phone: the cover centred on top, the title under it (like Spotify playlists).
+    let phone = app.phone;
+    let size = if phone { (ui.available_width() * 0.62).min(240.0) } else { 200.0 };
+    let layout = if phone { Layout::top_down(Align::Center) } else { Layout::left_to_right(Align::Min) };
+    ui.allocate_ui_with_layout(Vec2::new(ui.available_width(), size), layout, |ui| {
         let (rect, _) = ui.allocate_exact_size(Vec2::splat(size), egui::Sense::hover());
         ui.painter().rect_filled(rect.translate(Vec2::new(0.0, 10.0)).shrink(6.0), 12, Color32::from_black_alpha(110));
         if id.is_none() {
@@ -209,11 +222,13 @@ pub fn collection(app: &mut App, ui: &mut Ui, id: Option<&str>) {
         } else {
             paint_art(app, ui, rect, list.iter().find_map(|t| t.cover(false)).as_deref(), 10, icon::PLAYLIST);
         }
-        ui.add_space(22.0);
+        ui.add_space(if phone { 16.0 } else { 22.0 });
         ui.vertical(|ui| {
-            ui.add_space(50.0);
-            ui.label(RichText::new("Playlist · on this computer").font(theme::semibold(13.0)).color(pal.text));
-            ui.add(egui::Label::new(RichText::new(&name).font(theme::black(if name.len() > 22 { 40.0 } else { 56.0 })).color(pal.text)).wrap());
+            if !phone {
+                ui.add_space(50.0);
+            }
+            ui.label(RichText::new(if phone { "Playlist · on this phone" } else { "Playlist · on this computer" }).font(theme::semibold(13.0)).color(pal.text));
+            ui.add(egui::Label::new(RichText::new(&name).font(theme::black(match (phone, name.chars().count() > 22) { (true, true) => 24.0, (true, false) => 32.0, (false, true) => 40.0, (false, false) => 56.0 })).color(pal.text)).wrap());
             if !desc.is_empty() {
                 ui.label(RichText::new(&desc).color(pal.text_dim));
             }
@@ -271,10 +286,16 @@ pub fn collection(app: &mut App, ui: &mut Ui, id: Option<&str>) {
                 }
             });
         }
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            search_field(ui, &pal, &mut app.collection_filter, "Search in list", 200.0, Id::unique("free_coll_filter"));
-        });
+        if !phone {
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                search_field(ui, &pal, &mut app.collection_filter, "Search in list", 200.0, Id::unique("free_coll_filter"));
+            });
+        }
     });
+    if phone {
+        ui.add_space(8.0);
+        search_field(ui, &pal, &mut app.collection_filter, "Search in list", ui.available_width() - 26.0, Id::unique("free_coll_filter"));
+    }
     ui.add_space(12.0);
     if list.is_empty() {
         empty_state(ui, &pal, icon::MUSIC_NOTES, "Nothing here yet", "Search for songs and use “Add to playlist”, or like them with the heart.");

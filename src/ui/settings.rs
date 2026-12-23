@@ -197,7 +197,7 @@ pub fn settings(app: &mut App, ui: &mut Ui) {
             let buf_id = egui::Id::unique("music_folder_edit");
             let mut path = ui.ctx().data(|d| d.get_temp::<String>(buf_id)).unwrap_or_default();
             ui.horizontal(|ui| {
-                ui.add(egui::TextEdit::singleline(&mut path).hint_text("/path/to/music").desired_width(300.0));
+                ui.add(egui::TextEdit::singleline(&mut path).hint_text("/path/to/music").desired_width((ui.available_width() - 150.0).clamp(80.0, 300.0)));
                 if pill(ui, &pal, "Add folder", false).clicked() && std::path::Path::new(path.trim()).is_dir() {
                     app.s.music_folders.push(path.trim().to_string());
                     app.dirty = true;
@@ -248,8 +248,11 @@ pub fn settings(app: &mut App, ui: &mut Ui) {
             app.dirty = true;
             app.apply_youtube_bridge();
         }
-        // YouTube bridge (Free mode, personal use, the user's own yt-dlp). Not on phones: no yt-dlp there.
-        if !cfg!(target_os = "android") {
+        // YouTube bridge (Free mode, personal use, the user's own yt-dlp). yt-dlp can't run on
+        // phones: there, a PC does it.
+        if app.is_phone() {
+            from_pc(app, ui, &pal);
+        } else {
         let mut on = app.s.youtube_bridge;
         let status = match (&app.ytdlp_found, app.s.youtube_bridge) {
             (_, false) => "Off.".to_string(),
@@ -306,6 +309,7 @@ pub fn settings(app: &mut App, ui: &mut Ui) {
                 app.dirty = true;
                 app.apply_youtube_bridge();
             }
+            to_phone(app, ui, &pal);
         }
         }
     });
@@ -1125,4 +1129,95 @@ pub fn about(app: &mut App, ui: &mut Ui) {
     });
     let _ = auth::REDIRECT_URI;
     let _ = Rect::NOTHING;
+}
+
+/// PC: hand YouTube songs to Rustify on a phone.
+fn to_phone(app: &mut App, ui: &mut Ui, pal: &Palette) {
+    let mut on = app.s.phone_stream;
+    if switch_row(ui, pal, "Stream to my phone", "Rustify on your Android phone plays YouTube songs through this PC. Leave Rustify open here and the PC awake. If Windows asks about the network, allow it for private networks.", &mut on) {
+        app.s.phone_stream = on;
+        app.dirty = true;
+        app.apply_youtube_bridge();
+    }
+    if !app.s.phone_stream {
+        return;
+    }
+    if let Some(e) = app.phone_stream_error.clone() {
+        row(ui, pal, "Not running", &e, |ui| {
+            if pill(ui, pal, "Try again", false).clicked() {
+                app.apply_youtube_bridge();
+            }
+        });
+        return;
+    }
+    // (Asking the system every frame would be wasteful.)
+    let now = ui.input(|i| i.time);
+    let id = egui::Id::unique("own_address");
+    let address = match ui.ctx().data(|d| d.get_temp::<(f64, String)>(id)) {
+        Some((at, a)) if now - at < 10.0 => a,
+        _ => {
+            let a = crate::pclink::own_address().map(|a| a.to_string()).unwrap_or_default();
+            ui.ctx().data_mut(|d| d.insert_temp(id, (now, a.clone())));
+            a
+        }
+    };
+    let address = if address.is_empty() { "This PC isn't on a network right now.".to_string() } else { format!("If the phone can't find this PC by itself, also type the address {address} there.") };
+    row(ui, pal, "Pairing code", &format!("On your phone: Settings → Music source → YouTube from your PC. {address} Keep the code to yourself; a new one unlinks every phone."), |ui| {
+        if pill(ui, pal, "New code", false).clicked() {
+            app.s.phone_code = crate::pclink::new_code();
+            app.dirty = true;
+            app.apply_youtube_bridge();
+        }
+    });
+    ui.add(egui::Label::new(RichText::new(&app.s.phone_code).font(egui::FontId::monospace(24.0)).color(pal.accent_mid())).selectable(true));
+    ui.add_space(12.0);
+}
+
+/// Phone: get YouTube songs from Rustify on a PC.
+fn from_pc(app: &mut App, ui: &mut Ui, pal: &Palette) {
+    let linked = crate::pclink::linked();
+    let busy = app.pc_check.as_ref().is_some_and(|p| p.ready().is_none());
+    ui.label(RichText::new("YouTube from your PC").font(theme::semibold(14.0)).color(pal.text));
+    let help = "Free mode: search and play songs from YouTube, and import YouTube playlists. Your PC gets them with yt-dlp and sends them here. On the PC: Settings → Music source, turn on “YouTube bridge” and “Stream to my phone”, then type its pairing code here. For personal use.";
+    ui.add(egui::Label::new(RichText::new(help).size(12.5).color(pal.text_dim)).wrap());
+    ui.add_space(8.0);
+    // (Above the fields, where the phone's keyboard doesn't cover it.)
+    let note = match app.pc_check.as_ref().map(|p| p.ready()) {
+        Some(Some(Ok(name))) => Some((format!("{}  Connected to {name}.", icon::CHECK_CIRCLE), pal.accent_mid())),
+        Some(Some(Err(e))) => Some((format!("{}  {e}", icon::WARNING), pal.text)),
+        Some(None) => None,
+        None => linked.then(|| ("Linked. Your PC is used whenever it's on and nearby.".to_string(), pal.text_dim)),
+    };
+    if let Some((t, c)) = note {
+        ui.add(egui::Label::new(RichText::new(t).size(13.0).color(c)).wrap());
+        ui.add_space(8.0);
+    }
+    let id = egui::Id::unique("pc_link_edit");
+    let (mut code, mut address) = ui.ctx().data(|d| d.get_temp::<(String, String)>(id)).unwrap_or_else(|| (app.s.pc_code.clone(), app.s.pc_address.clone()));
+    ui.scope(|ui| {
+        // The card has the usual field colour, which would hide the fields.
+        ui.visuals_mut().text_edit_bg_color = Some(pal.bg);
+        text_field(ui, pal, &mut code, "Pairing code, like 7KQ2-M9XD-4RTB", false);
+        ui.add_space(6.0);
+        text_field(ui, pal, &mut address, "PC's address (only if it isn't found)", false);
+    });
+    ui.add_space(8.0);
+    ui.horizontal_wrapped(|ui| {
+        if pill(ui, pal, if busy { "Looking for your PC…" } else if linked { "Check connection" } else { "Connect" }, true).clicked() && !busy {
+            if crate::pclink::valid_code(&code) {
+                let ctx = ui.ctx().clone();
+                app.link_pc(&ctx, code.trim().to_uppercase(), address.trim().to_string());
+            } else {
+                app.toast("The pairing code has 12 letters and numbers.", ToastKind::Info);
+            }
+        }
+        if linked && pill(ui, pal, "Unlink", false).clicked() {
+            (code, address) = Default::default();
+            (app.s.pc_code, app.s.pc_address, app.pc_check) = Default::default();
+            app.dirty = true;
+            app.apply_youtube_bridge();
+        }
+    });
+    ui.ctx().data_mut(|d| d.insert_temp(id, (code, address)));
+    ui.add_space(12.0);
 }
