@@ -55,6 +55,86 @@ fn account_buttons(app: &mut App, ui: &mut Ui) {
 }
 
 /// A labelled row with a control on the right (on a phone, under the text).
+/// How Spotify plays inside Rustify: which player, its state, and Soloist's sound.
+fn spotify_player(app: &mut App, ui: &mut Ui) {
+    use crate::app::{Engine, Modal};
+    use crate::webplayer::WebState;
+    let pal = app.pal;
+    let mut on = app.s.in_app_playback;
+    if switch_row(ui, &pal, "Play Spotify inside Rustify", "Needs Premium. While this is on, Rustify never starts or uses the Spotify app. The player talks to Spotify directly, not through Shield.", &mut on) {
+        app.s.in_app_playback = on;
+        app.dirty = true;
+    }
+    if !on {
+        return;
+    }
+    if crate::soloist::supported() {
+        if cfg!(windows) {
+            row(ui, &pal, "Player", "Soloist is Spotify's own small player: up to Lossless and little memory. The web player uses the Edge engine built into Windows: up to 256 kbps, no set-up.", |ui| {
+                for (soloist, name) in [(false, "Web player"), (true, "Soloist")] {
+                    if chip(ui, &pal, name, app.s.soloist == soloist).clicked() {
+                        app.s.soloist = soloist;
+                        app.dirty = true;
+                    }
+                }
+            });
+        }
+        if app.s.soloist {
+            let set_up = app.s.soloist_key && app.s.soloist_paired && crate::soloist::installed();
+            let status = match (&app.web_state, app.engine) {
+                _ if !set_up => "Not set up yet: get it from Spotify, add your key, and pick it once in a Spotify app.".to_string(),
+                (WebState::Failed(m, _), _) => m.clone(),
+                _ if app.solo_down => "Soloist stopped working, so the web player is used for now.".into(),
+                (WebState::Ready, Engine::Soloist) if !app.solo_quality.is_empty() => format!("Connected as “{}”. Streaming now: {}.", crate::soloist::device_name(), app.solo_quality),
+                (WebState::Ready, Engine::Soloist) => format!("Connected as “{}”.", crate::soloist::device_name()),
+                _ => "Connecting to Spotify…".into(),
+            };
+            let trouble = set_up && (app.solo_down || matches!(app.web_state, WebState::Failed(..)));
+            row(ui, &pal, "Spotify Soloist", &status, |ui| {
+                if pill(ui, &pal, if set_up { "Set up again" } else { "Set up" }, !set_up).clicked() {
+                    app.modal = Some(Modal::Soloist { key: String::new() });
+                }
+                if trouble && pill(ui, &pal, "Try again", true).clicked() {
+                    app.retry_in_app();
+                }
+            });
+            if set_up {
+                let mut v = app.s.soloist_normalize;
+                if switch_row(ui, &pal, "Even out loudness", "Quiet and loud songs play at a similar level. Off: exactly as mastered.", &mut v) {
+                    app.s.soloist_normalize = v;
+                    app.dirty = true;
+                }
+                let mut v = app.s.soloist_exclusive;
+                if switch_row(ui, &pal, "Exclusive sound output", "Soloist gets the sound card to itself, with no mixing by the system. Other apps may be silent while it plays.", &mut v) {
+                    app.s.soloist_exclusive = v;
+                    app.dirty = true;
+                }
+            }
+        }
+    }
+    if app.engine == Engine::Web {
+        let status = match &app.web_state {
+            WebState::Off => "Asleep: starts in a few seconds when you press play, and uses no memory until then.".to_string(),
+            WebState::Starting => "Starting Spotify's web player…".into(),
+            WebState::Ready => "On: Rustify is the Spotify Connect device “Rustify”, so the Spotify app can stay closed.".into(),
+            WebState::Failed(m, _) => m.clone(),
+        };
+        let failed = if let WebState::Failed(_, reconnect) = &app.web_state { Some(*reconnect) } else { None };
+        row(ui, &pal, "Web player", &status, |ui| {
+            if failed == Some(true) && pill(ui, &pal, "Reconnect Spotify", true).clicked() {
+                app.act(Action::Reconnect);
+            }
+            if failed.is_some() && pill(ui, &pal, "Try again", false).clicked() {
+                app.web_state = WebState::Off;
+                crate::player::request_in_app_start();
+            }
+        });
+    }
+    for l in &app.web_log {
+        ui.label(RichText::new(format!("· {l}")).size(11.5).color(pal.text_faint));
+    }
+}
+
 fn row(ui: &mut Ui, pal: &Palette, title: &str, desc: &str, control: impl FnOnce(&mut Ui)) {
     if ui.available_width() < 480.0 {
         ui.label(RichText::new(title).font(theme::semibold(14.0)).color(pal.text));
@@ -457,42 +537,8 @@ pub fn settings(app: &mut App, ui: &mut Ui) {
 
     // Playback
     section(ui, &pal, icon::PLAY_CIRCLE, "Playback", |ui| {
-        // In-app Spotify playback uses the Edge engine in Windows.
-        if !app.free_mode() && cfg!(windows) {
-            use crate::webplayer::WebState;
-            let status = match &app.web_state {
-                WebState::Off if app.s.in_app_playback => "Asleep: starts in a few seconds when you press play, and uses no memory until then.".to_string(),
-                WebState::Off => "Off: playing through the Spotify app or another device.".to_string(),
-                WebState::Starting => "Starting Spotify's player…".to_string(),
-                WebState::Ready => "On: Rustify is the Spotify Connect device “Rustify”, so the Spotify app can stay closed.".to_string(),
-                WebState::Failed(m, _) => m.clone(),
-            };
-            let desc = format!(
-                "Plays Spotify inside Rustify with Spotify's official Web Playback SDK (needs Premium), using the Edge engine built into Windows. While this is on, Rustify never starts or uses the Spotify app. That engine talks to Spotify directly, not through Shield.\n{status}"
-            );
-            let mut on = app.s.in_app_playback;
-            if switch_row(ui, &pal, "Play Spotify inside Rustify", &desc, &mut on) {
-                app.s.in_app_playback = on;
-                app.dirty = true;
-            }
-            if !app.web_log.is_empty() {
-                ui.add_space(4.0);
-                for l in &app.web_log {
-                    ui.label(RichText::new(format!("· {l}")).size(11.5).color(pal.text_faint));
-                }
-                ui.add_space(4.0);
-            }
-            if let WebState::Failed(_, reconnect) = app.web_state.clone() {
-                row(ui, &pal, "In-app player", "Playback is paused until this is fixed. You can also turn in-app playback off to use the Spotify app.", |ui| {
-                    if reconnect && pill(ui, &pal, "Reconnect Spotify", true).clicked() {
-                        app.act(Action::Reconnect);
-                    }
-                    if pill(ui, &pal, "Try again", false).clicked() {
-                        app.web_state = WebState::Off;
-                        crate::player::request_in_app_start();
-                    }
-                });
-            }
+        if !app.free_mode() && (cfg!(windows) || crate::soloist::supported()) {
+            spotify_player(app, ui);
         }
         let mut v = app.s.endless;
         if switch_row(ui, &pal, "Never-ending music", "When your playlist or queue runs out, keep playing songs like the last one.", &mut v) {
@@ -735,6 +781,13 @@ pub fn settings(app: &mut App, ui: &mut Ui) {
             app.dirty = true;
             app.apply_sound();
         }
+        if !app.free_mode() && app.s.soloist && app.s.soloist_paired {
+            ui.add_space(4.0);
+            ui.label(RichText::new("Spotify (Soloist)").font(theme::semibold(14.0)).color(pal.text));
+            ui.add(egui::Label::new(RichText::new("Asked for when Soloist starts; the song carries on after a change. Lossless needs a plan that includes it. A quality set for this device in a Spotify app can win, and Now Playing always shows what really streams.").size(12.5).color(pal.text_dim)).wrap());
+            ui.add_space(4.0);
+            super::modals::quality_chips(app, ui);
+        }
         ui.add_space(6.0);
         // What each source can actually deliver: no fake Hi-Fi badges.
         let youtube = if saver { "about 48 kbps AAC (data saver)" } else { "about 128 kbps AAC, the best audio YouTube serves" };
@@ -742,7 +795,8 @@ pub fn settings(app: &mut App, ui: &mut Ui) {
             (icon::FOLDER_OPEN, "Your files", "Original quality, untouched. Lossless for FLAC, ALAC, WAV and AIFF.".to_string()),
             (icon::MUSIC_NOTES, "Audius (Free mode)", "Up to 320 kbps MP3, as the artist uploaded it.".to_string()),
             (icon::YOUTUBE_LOGO, "YouTube bridge", format!("{youtube}.")),
-            (icon::SPOTIFY_LOGO, "Spotify inside Rustify", "Chosen by Spotify's web player: up to 256 kbps AAC on Premium. Spotify doesn't offer Lossless to web players, so it can't be selected here.".to_string()),
+            (icon::SPOTIFY_LOGO, "Spotify through Soloist", "Up to Lossless (24-bit/44.1 kHz) on Premium plans that include it.".to_string()),
+            (icon::GLOBE, "Spotify's web player", "Up to 256 kbps AAC on Premium. Spotify doesn't offer Lossless to web players.".to_string()),
             (icon::DEVICES, "Spotify on another device", "That device's own Media quality setting, including Lossless where your plan offers it.".to_string()),
         ] {
             ui.horizontal_top(|ui| {

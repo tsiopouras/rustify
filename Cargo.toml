@@ -1,6 +1,6 @@
 [package]
 name = "rustify"
-version = "1.5.0"
+version = "1.6.0"
 edition = "2024"
 description = "Rustify — a premium Spotify-connected desktop music player written in Rust"
 authors = ["Trampis", "Gvnx", "Claude"]
@@ -17,6 +17,8 @@ rustls = { version = "0.23", default-features = false, features = ["ring", "std"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
+# The control connection to Spotify Soloist (on this computer only, so no TLS).
+tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
 flate2 = "1"
 md-5 = "0.10"
 base64 = "0.22"
@@ -50,7 +52,7 @@ wry = "0.58"
 # Windows media controls: song, cover and buttons in the volume popup and on the lock screen.
 souvlaki = "0.9"
 # Taskbar thumbnail buttons (previous / play-pause / next).
-windows = { version = "0.62", features = ["Win32_Foundation", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging", "Win32_Graphics_Gdi", "Win32_System_Com", "Win32_System_ProcessStatus", "Win32_System_Threading"] }
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging", "Win32_Graphics_Gdi", "Win32_System_Com", "Win32_System_ProcessStatus", "Win32_System_JobObjects", "Win32_Security", "Win32_System_Threading"] }
 # The same WebView2 bindings wry uses, to put the player engine in low-memory mode.
 webview2-com = "0.39"
 

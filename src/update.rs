@@ -141,7 +141,7 @@ pub fn relaunch() {
 }
 
 /// One file's contents out of a tar archive, found by its file name.
-fn untar_one(mut tar: impl Read, name: &str) -> Result<Vec<u8>, String> {
+pub fn untar_one(mut tar: impl Read, name: &str) -> Result<Vec<u8>, String> {
     let bad = || "The download is damaged.".to_string();
     let mut head = [0u8; 512];
     loop {

@@ -280,7 +280,10 @@ fn info_card(ui: &mut Ui, _pal: &theme::Palette, f: impl FnOnce(&mut Ui)) {
 
 fn kv(ui: &mut Ui, pal: &theme::Palette, k: &str, v: &str) {
     ui.horizontal(|ui| {
-        ui.add_sized(Vec2::new(92.0, 18.0), egui::Label::new(RichText::new(k).color(pal.text_faint).size(12.5)));
+        ui.allocate_ui_with_layout(Vec2::new(92.0, 18.0), Layout::left_to_right(Align::Center), |ui| {
+            ui.set_min_width(92.0);
+            ui.label(RichText::new(k).color(pal.text_faint).size(12.5));
+        });
         ui.add(egui::Label::new(RichText::new(v).color(pal.text).size(13.0)).truncate());
     });
 }
@@ -310,6 +313,15 @@ pub fn audio_quality_card(app: &mut App, ui: &mut Ui) {
         }
         let device = app.player.device().cloned();
         let in_app = device.as_ref().and_then(|d| d.id.clone()).is_some_and(|id| Some(id) == crate::player::in_app_device());
+        if in_app && app.engine == crate::app::Engine::Soloist {
+            let (q, note) = match app.solo_quality.as_str() {
+                "" => ("Waiting for Spotify", "Spotify tells Rustify the quality once the song streams."),
+                q => (q, "Reported by Spotify's Soloist for this song. Choose the quality in Settings → Sound quality."),
+            };
+            ui.label(RichText::new(q).font(theme::bold(16.0)).color(if q.starts_with("Lossless") { pal.accent_mid() } else { pal.text }));
+            ui.add(egui::Label::new(RichText::new(note).color(pal.text_dim).size(12.5)).wrap());
+            return;
+        }
         if in_app {
             ui.add(egui::Label::new(RichText::new("Playing inside Rustify through Spotify's web player: up to 256 kbps AAC on Premium, chosen by Spotify. Spotify doesn't offer Lossless to web players.").color(pal.text_dim).size(12.5)).wrap());
             return;

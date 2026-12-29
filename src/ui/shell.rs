@@ -1089,8 +1089,8 @@ fn right_controls(app: &mut App, ui: &mut Ui) {
     }
     // Volume
     // Free mode always knows its own volume, even before anything plays.
-    let vol = if app.free_mode() { Some(app.player.volume_target.unwrap_or(app.local.volume)) } else { app.player.volume() };
-    let supports = app.free_mode() || app.player.device().is_some_and(|d| d.supports_volume);
+    let vol = app.shown_volume();
+    let supports = app.free_mode() || vol.is_some() && app.player.device().is_none_or(|d| d.supports_volume || d.id == crate::player::in_app_device());
     volume_number(app, ui, vol, supports && vol.is_some());
     let v = vol.unwrap_or(0) as f32 / 100.0;
     let out = bar(ui, &pal, Id::unique("volume"), v, 96.0, supports && vol.is_some());
@@ -1440,7 +1440,7 @@ pub fn mini_player(app: &mut App, ui: &mut Ui) {
     if since < 1.4 {
         let a = (((1.4 - since) / 0.3).min(1.0)) as f32;
         app.wants_anim = true;
-        let vol = app.player.volume().unwrap_or(0);
+        let vol = app.shown_volume().unwrap_or(0);
         let text = format!("{}  {vol}%", icon::SPEAKER_HIGH);
         let g = ui.painter().layout_no_wrap(text, theme::semibold(12.5), with_alpha(white, a));
         let r = Rect::from_center_size(art.center(), g.size() + Vec2::new(20.0, 10.0));

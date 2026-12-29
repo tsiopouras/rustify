@@ -25,8 +25,10 @@ pub enum WebEvent {
     Error { kind: String, message: String },
     /// A progress line from the page, shown in Settings.
     Log(String),
-    /// What the player is doing now: (track uri, position ms, paused).
-    State(String, u64, bool),
+    /// What the player is doing now: (song, position ms, paused).
+    State(Box<crate::api::Track>, u64, bool),
+    /// The volume was changed, here or from another device (percent).
+    Volume(u32),
 }
 
 /// Turn the page's JSON message into an event.
@@ -38,7 +40,14 @@ pub fn parse_event(body: &str) -> Option<WebEvent> {
         "ready" => WebEvent::Ready(text("id")).filter_ready()?,
         "not_ready" => WebEvent::NotReady,
         "log" => WebEvent::Log(text("m")),
-        "state" if !text("uri").is_empty() => WebEvent::State(text("uri"), v["pos"].as_u64().unwrap_or(0), v["paused"].as_bool().unwrap_or(true)),
+        "state" => {
+            let track: crate::api::Track = serde_json::from_value(v["track"].clone()).ok()?;
+            if track.uri.is_empty() {
+                return None;
+            }
+            WebEvent::State(Box::new(track), v["pos"].as_u64().unwrap_or(0), v["paused"].as_bool().unwrap_or(true))
+        }
+        "volume" => WebEvent::Volume(v["v"].as_u64()?.min(100) as u32),
         "error" => WebEvent::Error { kind: text("kind"), message: text("message") },
         _ => return None,
     })
@@ -85,10 +94,12 @@ window.onSpotifyWebPlaybackSDKReady = () => {
   const player = new Spotify.Player({
     name: 'Rustify',
     getOAuthToken: (cb) => { log('asking for a sign-in token'); waiting.push(cb); send({ t: 'token' }); },
-    volume: 1.0,
+    volume: START_VOLUME,
   });
   window.rustifyPlayer = player;
   player.addListener('ready', ({ device_id }) => { log('connected to Spotify'); send({ t: 'ready', id: device_id }); });
+  let heard = -1;
+  setInterval(() => player.getVolume().then((v) => { v = Math.round(v * 100); if (v !== heard) { heard = v; send({ t: 'volume', v }); } }, () => {}), 2000);
   player.addListener('not_ready', () => { log('Spotify disconnected the player'); send({ t: 'not_ready' }); });
   let failed = false;
   for (const kind of ['initialization_error', 'authentication_error', 'account_error', 'playback_error']) {
@@ -96,7 +107,11 @@ window.onSpotifyWebPlaybackSDKReady = () => {
   }
   player.addListener('player_state_changed', (st) => {
     const tr = st && st.track_window && st.track_window.current_track;
-    if (tr) send({ t: 'state', uri: tr.uri, pos: Math.max(0, Math.round(st.position)), paused: !!st.paused });
+    if (!tr) return;
+    const ref = (a) => ({ name: a.name || '', uri: a.uri || '', id: (a.uri || '').split(':').pop() });
+    const album = tr.album ? { ...ref(tr.album), images: (tr.album.images || []).map((i) => ({ url: i.url, width: i.width, height: i.height })) } : null;
+    const track = { id: tr.id || '', uri: tr.uri, name: tr.name || '', type: tr.type || 'track', duration_ms: Math.round(st.duration || tr.duration_ms || 0), artists: (tr.artists || []).map(ref), album };
+    send({ t: 'state', track, pos: Math.max(0, Math.round(st.position)), paused: !!st.paused });
   });
   player.addListener('autoplay_failed', () => send({ t: 'error', kind: 'autoplay_failed', message: 'Autoplay was blocked' }));
   log('connecting to Spotify');
@@ -126,16 +141,17 @@ mod engine {
     }
 
     impl WebPlayer {
-        pub fn start(window: &impl HasWindowHandle, ctx: &eframe::egui::Context) -> Result<Self, String> {
+        pub fn start(window: &impl HasWindowHandle, ctx: &eframe::egui::Context, volume: u32) -> Result<Self, String> {
+            let page = PAGE.replace("START_VOLUME", &format!("{:.2}", volume.min(100) as f32 / 100.0));
             let (tx, events) = channel();
             let ctx = ctx.clone();
             // The engine's cache and licences live with Rustify's other caches, not next to the .exe.
             let mut context = wry::WebContext::new(Some(crate::config::cache_dir().join("player")));
             let view = WebViewBuilder::new_with_web_context(&mut context)
-                .with_custom_protocol("rustify".into(), |_, _| {
+                .with_custom_protocol("rustify".into(), move |_, _| {
                     wry::http::Response::builder()
                         .header(wry::http::header::CONTENT_TYPE, "text/html; charset=utf-8")
-                        .body(Cow::Borrowed(PAGE.as_bytes()))
+                        .body(Cow::Owned(page.clone().into_bytes()))
                         .unwrap_or_default()
                 })
                 // A secure (https) origin: Spotify's protected audio only plays in one.
@@ -217,7 +233,9 @@ mod tests {
         assert!(parse_event("not json").is_none());
         assert!(describe_error("authentication_error", "").1);
         assert!(matches!(parse_event(r#"{"t":"log","m":"hi"}"#), Some(WebEvent::Log(m)) if m == "hi"));
-        assert!(matches!(parse_event(r#"{"t":"state","uri":"spotify:track:x","pos":1234,"paused":false}"#), Some(WebEvent::State(u, 1234, false)) if u == "spotify:track:x"));
-        assert!(parse_event(r#"{"t":"state","uri":"","pos":0,"paused":true}"#).is_none());
+        let song = r#"{"t":"state","track":{"id":"x","uri":"spotify:track:x","name":"Song","type":"track","duration_ms":1000,"artists":[{"name":"A","uri":"spotify:artist:a","id":"a"}],"album":{"name":"B","uri":"spotify:album:b","id":"b","images":[{"url":"https://i.scdn.co/image/1","width":300,"height":300}]}},"pos":1234,"paused":false}"#;
+        assert!(matches!(parse_event(song), Some(WebEvent::State(t, 1234, false)) if t.uri == "spotify:track:x" && t.artists[0].name == "A" && t.image(300).is_some()));
+        assert!(parse_event(r#"{"t":"state","track":{"uri":""},"pos":0,"paused":true}"#).is_none());
+        assert!(matches!(parse_event(r#"{"t":"volume","v":35}"#), Some(WebEvent::Volume(35))));
     }
 }

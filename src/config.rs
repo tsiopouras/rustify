@@ -326,6 +326,17 @@ pub struct Settings {
     pub mini_pinned: bool,
     /// Spotify mode: play inside Rustify (Spotify's Web Playback SDK) instead of the Spotify app.
     pub in_app_playback: bool,
+    /// ...with Spotify Soloist, once it's set up (off: Spotify's web player).
+    pub soloist: bool,
+    /// Soloist has the user's key, and has been signed in from a Spotify app.
+    pub soloist_key: bool,
+    pub soloist_paired: bool,
+    /// The set-up guide was offered at start-up.
+    pub soloist_offered: bool,
+    /// See `soloist::QUALITIES`.
+    pub soloist_quality: u8,
+    pub soloist_normalize: bool,
+    pub soloist_exclusive: bool,
     /// Free mode: also find and play songs on YouTube through the user's own yt-dlp (personal use).
     pub youtube_bridge: bool,
     /// Where yt-dlp is; empty = next to Rustify.exe or on PATH.
@@ -422,6 +433,13 @@ impl Default for Settings {
             mini_card: false,
             mini_pinned: true,
             in_app_playback: true,
+            soloist: true,
+            soloist_key: false,
+            soloist_paired: false,
+            soloist_offered: false,
+            soloist_quality: 5,
+            soloist_normalize: true,
+            soloist_exclusive: false,
             youtube_bridge: false,
             ytdlp_path: String::new(),
             audius: true,

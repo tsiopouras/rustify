@@ -277,7 +277,7 @@ fn checksum(list: &str, name: &str) -> Option<String> {
 }
 
 /// Download to `to` and check it. The file only appears under its name once it's verified.
-/// `got` counts the bytes received so far.
+/// `got` counts the bytes received so far. An empty `sum`: the publisher gives no checksum.
 pub fn download(shield: &Shield, url: &str, sum: &str, to: &Path, got: Option<&std::sync::atomic::AtomicU64>) -> Result<(), String> {
     use sha2::{Digest, Sha256};
     shield.trust_url(url);
@@ -303,7 +303,7 @@ pub fn download(shield: &Shield, url: &str, sum: &str, to: &Path, got: Option<&s
     }
     drop(file);
     let sha: String = hash.finalize().iter().map(|b| format!("{b:02x}")).collect();
-    if sha != sum {
+    if !sum.is_empty() && sha != sum {
         let _ = std::fs::remove_file(&part);
         return Err("A download didn't match its published checksum, so it was deleted. Try again.".into());
     }
@@ -317,7 +317,7 @@ fn text(shield: &Shield, url: &str) -> Result<String, String> {
 }
 
 /// Unpack one file from a zip archive.
-fn unzip_one(zip: &Path, name: &str, to: &Path) -> Result<(), String> {
+pub fn unzip_one(zip: &Path, name: &str, to: &Path) -> Result<(), String> {
     let bad = || "The downloaded archive couldn't be read.".to_string();
     let io = |e: std::io::Error| e.to_string();
     let mut f = std::fs::File::open(zip).map_err(io)?;

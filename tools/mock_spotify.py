@@ -159,6 +159,12 @@ class H(BaseHTTPRequestHandler):
             seed = p[5:-4]
             if seed not in _cover_cache: _cover_cache[seed] = cover(seed, 300)
             return self.send(200, raw=_cover_cache[seed], ctype="image/png")
+        if p == "/mock/lost":  # Spotify "forgets" that something plays (204), as it sometimes does
+            state["lost"] = q["on"][0] == "1"
+            return self.send(204)
+        if p == "/mock/device":  # a test player joining (or updating) the device list
+            d = json.loads(body); devices[:] = [x for x in devices if x["id"] != d["id"]] + [d]
+            return self.send(204)
         if p == "/authorize":
             # Behave like Spotify after the user clicks "Agree": redirect back with a code.
             loc = f"{q['redirect_uri'][0]}?code=mock-code&state={q['state'][0]}"
@@ -240,6 +246,7 @@ class H(BaseHTTPRequestHandler):
             uris = q.get("uris", [""])[0].split(",")
             return self.send(200, [u in liked_uris or u in followed or u in saved_albums for u in uris])
         if p == "/me/player":
+            if state.get("lost") and "quiet" not in q: return self.send(204)
             t = tracks[state["track"]]
             dev = next(d for d in devices if d["id"] == state["device"])
             return self.send(200, {"device": {**dev, "is_active": True, "volume_percent": state["volume"]}, "repeat_state": state["repeat"],
@@ -294,6 +301,7 @@ class H(BaseHTTPRequestHandler):
         if p == "/me/player/pause":
             state["paused_at"] = progress() / 1000; state["playing"] = False
         elif p == "/me/player/play":
+            state["device"] = q.get("device_id", [state["device"]])[0]
             if "uris" in data:
                 uri = data["uris"][data.get("offset", {}).get("position", 0)]
                 state["track"] = int(uri[-3:]); state["started"] = time.time()

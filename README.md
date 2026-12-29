@@ -36,15 +36,15 @@ Rustify is a music player for your **real Spotify account**, for **Windows, macO
 
 | | **Rustify** | **Official Spotify desktop app** |
 |---|---|---|
-| **UI technology** | Native Rust + egui, drawn with OpenGL. Spotify's official player runs hidden in the Edge engine that comes with Windows | Chromium Embedded Framework (a full browser engine) |
+| **UI technology** | Native Rust + egui, drawn with OpenGL. Spotify's own small player, Soloist, runs beside it without a browser engine | Chromium Embedded Framework (a full browser engine) |
 | **Download** | One ~20 MB `.exe`, no installer | Installer plus a bundled browser runtime |
 | **Memory** | **10× less** than the Spotify app in our side-by-side test | Several Chromium processes |
 | **CPU** | **64% less** than the Spotify app in our side-by-side test. Redraws about once a second when paused, and every few seconds while minimised | — |
 | **Lyrics** | Synced, word-by-word sweep, full screen over the cover's colours, select and copy | Synced lyrics (Spotify's own catalogue) |
 | **Privacy** | **Rustify Shield**: a firewall for every connection the app makes, with a live log and your own block rules | Spotify's own analytics |
-| **Audio playback** | Spotify mode: plays **inside Rustify** through Spotify's official Web Playback SDK (Premium), so the Spotify app can stay closed. Free mode: Rustify streams and plays full songs itself | Plays in-app |
+| **Audio playback** | Spotify mode: plays **inside Rustify** through Spotify's official Soloist player (Premium), so the Spotify app can stay closed. Free mode: Rustify streams and plays full songs itself | Plays in-app |
 
-**About those numbers.** The 10× and 64% come from the Rustify team's side-by-side test: Rustify and the official Spotify desktop app on the same Windows PC, with Spotify as the control. Rustify's own idle behaviour (about 40 MB, redrawing about once a second when paused) comes from its built-in diagnostics (`RUSTIFY_FPS=1`). Your PC will differ, so measure it yourself in Task Manager. In **Spotify mode**, Spotify's player runs in a hidden Edge engine that Rustify starts. Those processes are called `msedgewebview2.exe` and are children of Rustify, so count them too. **Free mode** needs nothing else running.
+**About those numbers.** The 10× and 64% come from the Rustify team's side-by-side test: Rustify and the official Spotify desktop app on the same Windows PC, with Spotify as the control. Rustify's own idle behaviour (about 40 MB, redrawing about once a second when paused) comes from its built-in diagnostics (`RUSTIFY_FPS=1`). Your PC will differ, so measure it yourself in Task Manager. The test was made before Soloist was added. In **Spotify mode** a player runs beside Rustify, so count it too: `soloist.exe`, or `msedgewebview2.exe` if you use the web player instead. **Free mode** needs nothing else running.
 
 ## Features
 
@@ -54,7 +54,8 @@ Rustify is a music player for your **real Spotify account**, for **Windows, macO
   - Play/pause, previous/next, seeking, shuffle, repeat.
   - Volume: drag, scroll, or type an exact number.
   - Queue, device picker (Spotify Connect), sleep timer, global media keys.
-  - **Plays inside Rustify** with Spotify's official Web Playback SDK (Premium). Rustify appears as the Spotify Connect device "Rustify", and the Spotify app can stay closed. If the in-app player can't start, Rustify uses the Spotify app on this PC instead.
+  - **Plays inside Rustify** with [Spotify Soloist](https://developer.spotify.com/documentation/soloist), Spotify's own small player without a browser (Premium). Rustify downloads it from Spotify, walks you through the set-up once and keeps it up to date. The Spotify app can stay closed. On Windows, Spotify's web player takes over if Soloist can't run.
+  - **Choose the quality**: Automatic, Normal, High, Very high or Lossless. Now Playing shows what Spotify really streams.
 - **Lyrics, first class**
   - Synced lyrics with a word-by-word sweep, and lines that glide into place and fade with distance.
   - Click a line to jump to it; select and copy.
@@ -110,9 +111,9 @@ Download from **[getrustify.pages.dev](https://getrustify.pages.dev)**:
 - **Linux:** `Rustify-linux-x86_64.tar.gz` (64-bit, glibc 2.31 or newer: Ubuntu 20.04+, Debian 11+, Fedora, Arch; X11 and Wayland). Unpack it and run `./install.sh` to add Rustify to your app menu, or run `./rustify` directly. It needs ALSA (`libasound2`), which every desktop already has.
 - **Android:** `Rustify.apk` (Android 8.0 or newer, 64-bit). Open it and allow your browser to install unknown apps when asked.
 
-**macOS and Linux differences:** the same app, built from the same Rust code. In Spotify mode Rustify drives the Spotify app or another Spotify Connect device, because the in-app player needs the Edge engine that only Windows ships. Free mode, your own files and the YouTube bridge play inside Rustify. Lock-screen media controls are Windows-only for now; Rustify's global shortcuts work everywhere.
+**macOS and Linux differences:** the same app, built from the same Rust code. Spotify plays inside Rustify through Soloist (on Macs: Apple silicon only); without it Rustify drives the Spotify app or another Spotify Connect device. Free mode, your own files and the YouTube bridge play inside Rustify. Lock-screen media controls are Windows-only for now; Rustify's global shortcuts work everywhere.
 
-**Android differences:** the phone layout has tabs at the bottom and a mini player above them; everything else is the same app. In Spotify mode Rustify drives the **Spotify app** on your phone, because Spotify's in-app player (the Web Playback SDK) only runs on computers. Free mode plays inside Rustify. YouTube comes through your PC (see above), because yt-dlp can't run on a phone. Desktop-only extras are left out: media keys, start with Windows and Discord status.
+**Android differences:** the phone layout has tabs at the bottom and a mini player above them; everything else is the same app. In Spotify mode Rustify drives the **Spotify app** on your phone, because Spotify's own players for other apps only run on computers. Free mode plays inside Rustify. YouTube comes through your PC (see above), because yt-dlp can't run on a phone. Desktop-only extras are left out: media keys, start with Windows and Discord status.
 
 ### 2. Pick how you listen
 
@@ -146,8 +147,8 @@ Signed in with an older version? Rustify asks you to **Reconnect Spotify** once,
 
 Rustify uses only official, documented services, so some things are outside its control:
 
-- **How Spotify audio plays:** Spotify's audio is protected, and only Spotify's own players can unlock it. Rustify uses the official one, the Web Playback SDK. It runs in the Edge engine built into Windows 10/11 (WebView2), because the SDK needs a browser engine, and it talks to Spotify directly rather than through Shield. Rustify doesn't use unofficial streaming libraries such as librespot, because they break Spotify's terms and can get accounts banned. You can turn in-app playback off in Settings → Playback; Rustify then uses the Spotify app.
-- **Audio quality / Lossless:** that Spotify app streams at whatever quality it's set to, Lossless included where your plan offers it. The API doesn't report the stream format, so Rustify shows no Hi-Fi badge rather than a guess.
+- **How Spotify audio plays:** Spotify's audio is protected, and only Spotify's own players can unlock it. Rustify uses the official ones: Soloist, or on Windows the Web Playback SDK, which runs in the Edge engine built into Windows. Both talk to Spotify directly rather than through Shield. Soloist needs a free personal key that only you can create in Spotify's developer dashboard, and picking it once as the device in a Spotify app on the same network. Rustify never keeps a copy of that key. Rustify doesn't use unofficial streaming libraries such as librespot, because they break Spotify's terms and can get accounts banned. You can turn in-app playback off in Settings → Playback; Rustify then uses the Spotify app.
+- **Audio quality / Lossless:** Rustify asks Soloist for the quality you choose. Spotify has the last word: Lossless needs a plan that includes it, and a quality set for the device in a Spotify app can win. Soloist reports what it streams, and Rustify shows exactly that. The web player tops out at 256 kbps AAC, and other devices don't report their quality, so Rustify shows no badge for them.
 - **Ads:** playback control requires Premium, and Premium has no ads. Rustify doesn't modify Spotify's apps.
 - **Lyrics** come from [LRCLIB](https://lrclib.net), an open community database. Spotify's own lyrics are only available to Spotify's apps. Many songs there have exact word timings: those light up word by word as they're sung, and long notes glow while they're held. For songs that only have line timings the sweep inside a line is an estimate, and no note is shown as held. If the only lyrics are for a different version of the song (a longer music video, say), they're shown without timing rather than out of sync.
 - **Translation** sends the lyrics' text (not the song or who you are) to [MyMemory](https://mymemory.translated.net), which has a daily limit, or to DeepL with your own key. It's off until you choose a language, and machine translations of songs can be clumsy. Japanese readings come from a dictionary, so names and unusual words can be wrong.

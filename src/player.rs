@@ -83,6 +83,16 @@ pub struct Player {
     doubt_since: Option<Instant>,
     /// What Rustify's own player says it is playing (uri, when): firsthand, unlike the Web API.
     in_app_uri: Option<(String, Instant)>,
+    /// The same player's full account of itself, for when the Web API loses track of it.
+    engine: Option<Engine>,
+}
+
+/// What Rustify's own Spotify player last said about itself.
+struct Engine {
+    track: Track,
+    position_ms: u64,
+    paused: bool,
+    at: Instant,
 }
 
 #[derive(Clone, Debug)]
@@ -129,6 +139,7 @@ impl Default for Player {
             track_cmd_at: None,
             doubt_since: None,
             in_app_uri: None,
+            engine: None,
         }
     }
 }
@@ -240,7 +251,7 @@ impl Player {
         let mut changed = false;
         // Finished poll?
         if let Some(result) = self.poll.as_ref().and_then(|p| p.ready()).cloned() {
-                let result = &result;
+                let result = &result.map(|s| self.with_engine(s));
                 // A poll sent before a command finished can describe the state before it: ask again.
                 let stale = self.cmd_done.is_some_and(|d| d > self.poll_sent);
                 let doubtful = match result {
@@ -405,7 +416,7 @@ impl Player {
         if fire {
             self.sleep = None;
             if self.is_playing() {
-                self.command(sp, ctx, CmdKind::Pause, "Sleep timer couldn't pause playback", |sp| sp.pause());
+                self.command(sp, ctx, CmdKind::Pause, "Sleep timer couldn't pause playback", pause);
             }
             self.events.push(PlayerEvent::Info("Sleep timer ended — playback paused".into()));
         }
@@ -451,18 +462,60 @@ impl Player {
     }
 
     /// Rustify's own player reported its state: trust it for the song, position and pause.
-    pub fn in_app_state(&mut self, uri: &str, position_ms: u64, paused: bool) {
-        self.in_app_uri = Some((uri.to_string(), Instant::now()));
+    pub fn in_app_state(&mut self, track: Track, position_ms: u64, paused: bool) {
+        let now = Instant::now();
+        let uri = track.uri.clone();
+        let new_song = self.engine.as_ref().is_none_or(|e| e.track.uri != uri);
+        self.in_app_uri = Some((uri.clone(), now));
+        self.engine = Some(Engine { track: track.clone(), position_ms, paused, at: now });
         let ours = self.device().is_some_and(|d| d.id.is_some() && d.id == in_app_device());
-        if ours && self.reported_uri() == uri && self.pending_seek.is_none() && !self.play_pending()
+        let same = self.reported_uri() == uri;
+        if ours && self.pending_seek.is_none() && !self.play_pending() && (same || (new_song && !paused))
             && let Some(st) = self.state.as_mut() {
                 st.progress_ms = Some(position_ms);
                 st.is_playing = !paused;
-                self.fetched_at = Instant::now();
-                return;
+                self.fetched_at = now;
+                if same {
+                    return;
+                }
+                // The next song began: show it now, the Web API fills in the details.
+                st.item = Some(track);
             }
-        // A new song or a state change Rustify didn't expect: ask the Web API for the details.
         self.poll_soon(Duration::from_millis(150));
+    }
+
+    /// Rustify's own player is making sound right now, by its own account.
+    pub fn engine_playing(&self) -> bool {
+        in_app_device().is_some()
+            && self.engine.as_ref().is_some_and(|e| {
+                // Silent long past the song's end: it isn't telling us anything any more.
+                let pos = e.position_ms + e.at.elapsed().as_millis() as u64;
+                !e.paused && (e.track.duration_ms == 0 || pos < e.track.duration_ms + 15_000)
+            })
+    }
+
+    /// The Web API sometimes says nothing plays (or names a device that stopped long ago) while
+    /// Rustify's own player is in the middle of a song. The player knows better.
+    fn with_engine(&self, state: Option<PlaybackState>) -> Option<PlaybackState> {
+        let lost = state.as_ref().is_none_or(|s| s.item.is_none() || (!s.is_playing && s.device.id != in_app_device()));
+        let Some(e) = self.engine.as_ref().filter(|_| lost && self.engine_playing()) else {
+            // Spotify forgets a song that's been paused for a while: keep showing it, paused.
+            return state.or_else(|| {
+                let mut old = self.state.clone().filter(|s| s.item.is_some())?;
+                old.progress_ms = Some(self.progress_ms());
+                old.is_playing = false;
+                old.device.is_active = false;
+                Some(old)
+            });
+        };
+        let old = self.state.clone().unwrap_or_default();
+        Some(PlaybackState {
+            device: Device { id: in_app_device(), is_active: true, name: "Rustify".into(), kind: "Computer".into(), volume_percent: old.device.volume_percent, supports_volume: true, ..Default::default() },
+            progress_ms: Some(e.position_ms + e.at.elapsed().as_millis() as u64),
+            is_playing: true,
+            item: Some(old.item.clone().filter(|t| t.uri == e.track.uri).unwrap_or_else(|| e.track.clone())),
+            ..old
+        })
     }
 
     fn progress_ms_raw(&self) -> u64 {
@@ -500,6 +553,9 @@ impl Player {
         // Play here (this PC, or the device chosen in the device picker) unless already there.
         let at_home = self.device().is_some_and(|d| d.is_active && is_home(d, preferred.as_deref()));
         self.command(sp, ctx, CmdKind::Play, "Couldn't start playback", move |sp| {
+            if at_home && req.context_uri.is_none() && req.uris.is_empty() && crate::soloist::control("play", serde_json::Value::Null) {
+                return Ok(());
+            }
             let target = if at_home {
                 None
             } else if in_app_only() {
@@ -565,14 +621,14 @@ impl Player {
         if play {
             self.play(sp, ctx, PlayRequest::default());
         } else {
-            self.command(sp, ctx, CmdKind::Pause, "Couldn't pause", |sp| sp.pause());
+            self.command(sp, ctx, CmdKind::Pause, "Couldn't pause", pause);
         }
     }
 
     pub fn seek(&mut self, sp: &Arc<Spotify>, ctx: &egui::Context, ms: u64) {
         let ms = ms.min(self.duration_ms().saturating_sub(500));
         self.pending_seek = Some((ms, Instant::now()));
-        self.command(sp, ctx, CmdKind::Seek, "Couldn't seek", move |sp| sp.seek(ms));
+        self.command(sp, ctx, CmdKind::Seek, "Couldn't seek", move |sp| if crate::soloist::control("seek", serde_json::json!({ "position_ms": ms })) { Ok(()) } else { sp.seek(ms) });
     }
 
     pub fn set_volume(&mut self, v: u32) {
@@ -591,7 +647,11 @@ impl Player {
     }
 }
 
-/// Rustify's own in-app player (Spotify's Web Playback SDK), once Spotify has registered it.
+fn pause(sp: &Spotify) -> ApiResult<()> {
+    if crate::soloist::control("pause", serde_json::Value::Null) { Ok(()) } else { sp.pause() }
+}
+
+/// Rustify's own in-app player (Soloist or the web player), once Spotify has registered it.
 static IN_APP: parking_lot::Mutex<Option<String>> = parking_lot::Mutex::new(None);
 
 pub fn set_in_app_device(id: Option<String>) {
@@ -819,6 +879,32 @@ mod tests {
         p.track_cmd_at = None;
         p.doubt_since = Some(Instant::now() - Duration::from_secs(3));
         assert!(!p.looks_stale(Some(&at("a"))));
+    }
+
+    #[test]
+    fn own_player_beats_an_empty_answer() {
+        let song = |uri: &str| Track { uri: uri.into(), duration_ms: 200_000, ..Default::default() };
+        let mut p = Player::default();
+        set_in_app_device(Some("me".into()));
+        p.in_app_state(song("a"), 5_000, false);
+        // "Nothing is playing" while the song runs: keep showing it.
+        let st = p.with_engine(None).unwrap();
+        assert!(st.is_playing && st.item.unwrap().uri == "a" && st.device.id.as_deref() == Some("me"));
+        // Music playing on another device is real.
+        let mut phone = at("b");
+        phone.is_playing = true;
+        assert_eq!(p.with_engine(Some(phone)).unwrap().item.unwrap().uri, "b");
+        // Forgotten after a pause: the song stays, paused.
+        let mut q = Player { state: Some(at("c")), ..Default::default() };
+        q.state.as_mut().unwrap().device.is_active = true;
+        let st = q.with_engine(None).unwrap();
+        assert!(st.item.unwrap().uri == "c" && !st.is_playing && !st.device.is_active);
+        // Paused, or long past the end of the song: nothing to insist on.
+        p.in_app_state(song("a"), 5_000, true);
+        assert!(p.with_engine(None).is_none());
+        p.in_app_state(song("a"), 220_000, false);
+        assert!(p.with_engine(None).is_none());
+        set_in_app_device(None);
     }
 
     #[test]

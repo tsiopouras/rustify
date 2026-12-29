@@ -368,10 +368,141 @@ fn shared_body(app: &mut App, ui: &mut Ui, modal: &mut Modal) -> Option<bool> {
             });
             Some(keep)
         }
+        Modal::Soloist { key } => Some(soloist_dialog(app, ui, key)),
         Modal::Import { text, job, source, name } => Some(import_dialog(app, ui, text, job, source, name)),
         Modal::Smart { draft, new } => Some(super::smart::editor(app, ui, draft, *new)),
         _ => None,
     }
+}
+
+/// Three steps: get Spotify's player, add your key, pick it once in a Spotify app.
+fn soloist_dialog(app: &mut App, ui: &mut Ui, key: &mut String) -> bool {
+    use crate::app::SoloJob;
+    use crate::soloist;
+    let pal = app.pal;
+    let mut keep = true;
+    title(ui, &pal, "Set up Spotify Soloist");
+    let say = |ui: &mut Ui, t: &str| ui.add(egui::Label::new(RichText::new(t).color(pal.text_dim)).wrap());
+    say(ui, "Soloist is Spotify's own small player. It plays Spotify inside Rustify in up to Lossless quality and needs far less memory than a web player. You need Premium. Setting it up takes about two minutes, once.");
+    ui.add_space(14.0);
+    let job = app.solo_job.as_ref().map(|(j, _)| *j);
+    let installed = soloist::installed() && job != Some(SoloJob::Install);
+    let have_key = installed && app.s.soloist_key;
+    let paired = have_key && app.solo_logged_in;
+    let step = if !installed { 1 } else if !have_key { 2 } else if !paired { 3 } else { 4 };
+    let head = |ui: &mut Ui, n: usize, text: &str| {
+        ui.horizontal(|ui| {
+            let (r, _) = ui.allocate_exact_size(Vec2::splat(24.0), Sense::hover());
+            let done = step > n;
+            ui.painter().circle_filled(r.center(), 12.0, if step >= n { pal.accent_mid() } else { pal.border });
+            let mark = if done { icon::CHECK.to_string() } else { n.to_string() };
+            ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, mark, theme::semibold(12.5), if step >= n { egui::Color32::WHITE } else { pal.text_faint });
+            ui.label(RichText::new(text).font(theme::semibold(14.5)).color(if step >= n { pal.text } else { pal.text_faint }));
+        });
+    };
+    head(ui, 1, "Get Soloist from Spotify");
+    if step == 1 {
+        ui.indent("solo1", |ui| {
+            if job == Some(SoloJob::Install) {
+                let mb = app.solo_got.load(std::sync::atomic::Ordering::Relaxed) as f32 / 1_048_576.0;
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label(RichText::new(format!("Downloading… {mb:.0} MB")).color(pal.text_dim));
+                });
+            } else {
+                say(ui, "Rustify downloads it straight from Spotify's server (about 15 MB) and keeps it up to date.");
+                ui.add_space(6.0);
+                ui.horizontal_wrapped(|ui| {
+                    if pill(ui, &pal, "Download Soloist", true).clicked() {
+                        app.solo_install(ui.ctx());
+                    }
+                    if link_label(ui, &pal, "Spotify's download page", theme::medium(12.5), pal.text_dim).clicked() {
+                        let _ = crate::platform::open_url(soloist::DOWNLOADS_PAGE);
+                    }
+                });
+            }
+        });
+    }
+    ui.add_space(10.0);
+    head(ui, 2, "Add your Soloist key");
+    if step == 2 {
+        ui.indent("solo2", |ui| {
+            say(ui, "Open Spotify's key page, sign in, choose Generate API key and copy it. The key is yours alone: Rustify hands it to Soloist on this computer and keeps no copy.");
+            ui.add_space(6.0);
+            if pill(ui, &pal, "Open Spotify's key page", key.is_empty()).clicked() {
+                let _ = crate::platform::open_url(soloist::KEY_PAGE);
+            }
+            ui.add_space(8.0);
+            let r = ui.add(egui::TextEdit::singleline(key).password(true).hint_text(RichText::new("Paste your key here").color(pal.text_faint)).desired_width(f32::INFINITY).margin(Vec2::new(12.0, 10.0)));
+            let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            ui.add_space(8.0);
+            if job == Some(SoloJob::Key) {
+                ui.spinner();
+            } else if !key.trim().is_empty() && (pill(ui, &pal, "Save key", true).clicked() || enter) {
+                app.solo_save_key(ui.ctx(), std::mem::take(key));
+            }
+        });
+    }
+    ui.add_space(10.0);
+    head(ui, 3, "Pick it once in a Spotify app");
+    if step == 3 {
+        ui.indent("solo3", |ui| {
+            say(ui, &format!("1. Open Spotify on your phone (same Wi-Fi as this computer) or on this computer.\n2. Tap the devices button and pick “{}”.\n3. That's it. The Spotify app isn't needed again.", soloist::device_name()));
+            ui.add_space(8.0);
+            if let crate::webplayer::WebState::Failed(m, _) = &app.web_state
+                && !m.contains("isn't signed in") {
+                    ui.add(egui::Label::new(RichText::new(m).color(pal.danger)).wrap());
+                    if pill(ui, &pal, "Try again", false).clicked() {
+                        app.retry_in_app();
+                    }
+                } else {
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        ui.label(RichText::new("Waiting for Spotify…").color(pal.text_dim));
+                    });
+                }
+            ui.add_space(4.0);
+            ui.add(egui::Label::new(RichText::new(if cfg!(windows) { "If Windows asks about network access for Soloist, choose Allow, or your phone can't find it." } else { "Not listed? A VPN, a firewall or a guest Wi-Fi can hide it." }).size(12.0).color(pal.text_faint)).wrap());
+            if link_label(ui, &pal, "Use a different key", theme::medium(12.5), pal.text_dim).clicked() {
+                app.s.soloist_key = false;
+                app.dirty = true;
+            }
+        });
+    }
+    if !app.solo_error.is_empty() {
+        ui.add_space(8.0);
+        ui.add(egui::Label::new(RichText::new(&app.solo_error).color(pal.danger)).wrap());
+    }
+    if step == 4 {
+        ui.add_space(12.0);
+        ui.label(RichText::new("Ready. Spotify now plays in Rustify through Soloist.").font(theme::semibold(14.0)).color(pal.success));
+        ui.add_space(8.0);
+        quality_chips(app, ui);
+    }
+    ui.add_space(16.0);
+    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+        if pill(ui, &pal, if step == 4 { "Done" } else { "Not now" }, step == 4).clicked() {
+            keep = false;
+        }
+        if step < 4 {
+            let later = if cfg!(windows) { "Until then Spotify's web player is used." } else { "Later: Settings → Playback." };
+            ui.label(RichText::new(later).size(12.0).color(pal.text_faint));
+        }
+    });
+    keep
+}
+
+/// The quality to ask Spotify for.
+pub fn quality_chips(app: &mut App, ui: &mut Ui) {
+    let pal = app.pal;
+    ui.horizontal_wrapped(|ui| {
+        for (level, name) in crate::soloist::QUALITIES {
+            if chip(ui, &pal, name, app.s.soloist_quality == level).clicked() && app.s.soloist_quality != level {
+                app.s.soloist_quality = level;
+                app.dirty = true;
+            }
+        }
+    });
 }
 
 const EXPORTIFY: &str = "https://watsonbox.github.io/exportify/";

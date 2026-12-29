@@ -24,6 +24,7 @@ mod report;
 mod romaji;
 mod scrobble;
 mod smart;
+mod soloist;
 mod startup;
 mod system_media;
 mod taskbar;

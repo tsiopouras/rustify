@@ -114,6 +114,8 @@ pub enum Modal {
     PremiumPrompt,
     /// Signed in before in-app playback: one reconnect grants Spotify's playback permission.
     InAppReconnect,
+    /// Setting up Spotify Soloist, step by step.
+    Soloist { key: String },
     Smart { draft: crate::smart::SmartPlaylist, new: bool },
     /// A new version of Rustify: what's in it, and installing it.
     Update,
@@ -131,6 +133,22 @@ pub enum Modal {
     Notices,
     /// Editing a theme: which one, and what it was before (None: it's new).
     Theme { index: usize, before: Option<crate::config::CustomTheme>, back_to: Option<usize>, code: String },
+}
+
+/// How Spotify plays inside Rustify.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Engine {
+    None,
+    /// Spotify Soloist.
+    Soloist,
+    /// Spotify's Web Playback SDK in the Edge engine of Windows.
+    Web,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum SoloJob {
+    Install,
+    Key,
 }
 
 /// The songs (Free mode: with what plays them) and the words no song was found for.
@@ -404,6 +422,23 @@ pub struct App {
     pub web_state: crate::webplayer::WebState,
     /// The in-app player's progress lines (newest last), shown in Settings.
     pub web_log: Vec<String>,
+    /// Which of the two in-app players is in use.
+    pub engine: Engine,
+    solo: Option<crate::soloist::Soloist>,
+    /// What Soloist runs with; it restarts when they change.
+    solo_options: Option<crate::soloist::Options>,
+    solo_device: Option<Load<Option<String>>>,
+    /// Soloist failed: use the web player (where there is one) until the user tries again.
+    pub solo_down: bool,
+    pub solo_logged_in: bool,
+    pub solo_quality: String,
+    /// A step of the set-up running in the background.
+    pub solo_job: Option<(SoloJob, Promise<Result<(), String>>)>,
+    pub solo_got: Arc<std::sync::atomic::AtomicU64>,
+    pub solo_error: String,
+    /// It lost its connection to Spotify in the middle of a song.
+    web_dropped: bool,
+    solo_restarted: bool,
     /// Listening history (this PC only), for Stats and Rustify Rewind.
     pub history: crate::history::History,
     /// The play being listened to now: what it is, and when time was last added.
@@ -498,6 +533,7 @@ pub struct App {
     minimize_sent: bool,
     launched: Instant,
     minimized_at: Option<Instant>,
+    was_focused: bool,
     memory_trimmed: bool,
     /// The player engine's memory mode, as last set (low only while paused).
     #[cfg_attr(not(windows), allow(dead_code))]
@@ -596,6 +632,18 @@ impl App {
             trimmed_at: Instant::now(),
             web_state: crate::webplayer::WebState::Off,
             web_log: Vec::new(),
+            web_dropped: false,
+            solo_restarted: false,
+            engine: Engine::None,
+            solo: None,
+            solo_options: None,
+            solo_device: None,
+            solo_down: false,
+            solo_logged_in: false,
+            solo_quality: String::new(),
+            solo_job: None,
+            solo_got: Default::default(),
+            solo_error: String::new(),
             ytdlp_found: None,
             ytdlp_setup: None,
             phone_stream_error: None,
@@ -659,6 +707,7 @@ impl App {
             minimize_sent: false,
             launched: Instant::now(),
             minimized_at: None,
+            was_focused: true,
             memory_trimmed: false,
             web_low_memory: None,
             resume_pending: std::env::args().any(|a| a == "--minimized"),
@@ -952,7 +1001,7 @@ impl App {
     pub fn fix_it(&mut self, ctx: &egui::Context) {
         use crate::webplayer::WebState;
         let in_app = match &self.web_state {
-            _ if self.free_mode() || !self.s.in_app_playback || !cfg!(windows) => None,
+            _ if self.engine == Engine::None => None,
             WebState::Failed(m, reconnect) => Some(Err((m.clone(), *reconnect))),
             _ => Some(Ok(())),
         };
@@ -977,8 +1026,9 @@ impl App {
             if self.local.current().is_some() && !self.local.is_playing() {
                 self.local.reopen_output(ctx, &shield);
             }
-        } else if matches!(self.web_state, WebState::Failed(_, false)) {
-            self.web_state = WebState::Off;
+        } else if matches!(self.web_state, WebState::Failed(_, false)) || self.solo_down {
+            self.solo_down = false;
+            self.stop_webplayer();
             crate::player::request_in_app_start();
         }
         self.lyrics = None;
@@ -989,7 +1039,7 @@ impl App {
         crate::report::build(&[
             ("Mode", if self.free_mode() { "Free".into() } else { "Spotify".into() }),
             ("Signed in to Spotify", yes(self.sp.is_some())),
-            ("Spotify inside Rustify", format!("{} ({:?})", yes(self.s.in_app_playback), self.web_state)),
+            ("Spotify inside Rustify", format!("{} ({:?}, {:?}{})", yes(self.s.in_app_playback), self.engine, self.web_state, if self.solo_down { ", Soloist failed" } else { "" })),
             ("Audius", yes(self.s.audius)),
             ("YouTube bridge", format!("{}, yt-dlp {}, Deno {}", yes(self.s.youtube_bridge), if self.ytdlp_found.is_some() { "found" } else { "missing" }, if crate::ytdlp::has_deno() { "found" } else { "missing" })),
             ("Stream to phone / from PC", format!("{} / {}", yes(self.s.phone_stream), yes(crate::pclink::linked()))),
@@ -1388,23 +1438,75 @@ impl App {
             self.webplayer = None;
             self.web_low_memory = None;
         }
+        self.solo = None;
+        self.solo_device = None;
+        self.solo_logged_in = false;
+        self.solo_quality.clear();
         self.web_token = None;
         self.web_state = crate::webplayer::WebState::Off;
         crate::player::set_in_app_device(None);
         crate::player::set_in_app_starting(false);
     }
 
+    /// The volume to show: Rustify's own players always know theirs, even before anything plays.
+    pub fn shown_volume(&self) -> Option<u32> {
+        if self.free_mode() {
+            Some(self.player.volume_target.unwrap_or(self.local.volume))
+        } else if self.owns_volume() {
+            Some(self.player.volume_target.or(self.s.spotify_volume).unwrap_or(70))
+        } else {
+            self.player.volume()
+        }
+    }
+
+    /// Spotify plays (or would play) in Rustify's own player, so its volume is Rustify's to keep.
+    fn owns_volume(&self) -> bool {
+        let elsewhere = |d: &crate::api::Device| d.is_active && d.id.is_some() && d.id != crate::player::in_app_device();
+        // Another device that's paused doesn't count, unless the user picked it: Play starts here.
+        crate::player::in_app_only()
+            && !self.player.device().is_some_and(|d| elsewhere(d) && (self.player.is_playing() || crate::player::is_home(d, self.player.preferred_device.as_deref())))
+    }
+
+    /// Volume of Rustify's own Spotify player: set there directly and remembered. The Web API
+    /// reports it late, and as 0 while the player starts.
+    fn tick_volume(&mut self) {
+        if self.free_mode() || !self.owns_volume() {
+            return;
+        }
+        if let Some(v) = self.player.volume_target.take() {
+            if v > 0 {
+                self.player.last_volume = Some(v);
+            }
+            self.s.spotify_volume = Some(v);
+            self.dirty = true;
+            #[cfg(windows)]
+            if let Some(w) = &self.webplayer {
+                w.set_volume(v);
+            }
+            if let Some(s) = &self.solo {
+                s.set_volume(v);
+            }
+        }
+        let v = self.shown_volume();
+        if let Some(st) = self.player.state.as_mut() {
+            st.device.volume_percent = v;
+        }
+    }
+
     /// Start, feed and watch the in-app player while it's wanted (Spotify mode, signed in, on).
     fn tick_webplayer(&mut self, ctx: &egui::Context, frame: &eframe::Frame) {
         use crate::webplayer::{WebEvent, WebState};
-        // Spotify's player needs the Edge engine that comes with Windows.
-        let want = cfg!(windows) && self.s.in_app_playback && !self.free_mode() && self.sp.is_some();
-        crate::player::set_in_app_only(want);
-        if !want {
-            if self.web_state != WebState::Off {
-                self.stop_webplayer();
-            }
-            return;
+        let engine = self.wanted_engine();
+        crate::player::set_in_app_only(engine != Engine::None);
+        if engine != self.engine {
+            self.stop_webplayer();
+            self.engine = engine;
+        }
+        self.tick_solo_setup(ctx);
+        match engine {
+            Engine::None => return,
+            Engine::Soloist => return self.tick_soloist(ctx),
+            Engine::Web => {}
         }
         if self.web_state == WebState::Off && self.sp.as_ref().and_then(|sp| sp.has_scope("streaming")) == Some(false) {
             // Signed in before in-app playback existed: Spotify needs to grant one more permission.
@@ -1434,7 +1536,7 @@ impl App {
             self.web_started = Instant::now();
             crate::player::set_in_app_starting(true);
             #[cfg(windows)]
-            match crate::webplayer::WebPlayer::start(frame, ctx) {
+            match crate::webplayer::WebPlayer::start(frame, ctx, self.shown_volume().unwrap_or(70)) {
                 Ok(w) => self.webplayer = Some(w),
                 Err(e) => self.web_failed(e, false),
             }
@@ -1473,11 +1575,25 @@ impl App {
                     crate::player::set_in_app_starting(false);
                     self.web_state = WebState::Ready;
                     self.player.poll_soon(Duration::from_millis(300));
+                    if std::mem::take(&mut self.web_dropped) {
+                        // Reconnected mid-song: if the music doesn't come back by itself, resume it.
+                        self.resume_watch = Some((Instant::now(), 0));
+                    }
                 }
-                WebEvent::State(uri, pos, paused) => self.player.in_app_state(&uri, pos, paused),
+                WebEvent::State(track, pos, paused) => self.player.in_app_state(*track, pos, paused),
+                WebEvent::Volume(v) => {
+                    if self.s.spotify_volume != Some(v) && self.player.volume_target.is_none() {
+                        self.s.spotify_volume = Some(v);
+                        self.dirty = true;
+                    }
+                }
                 WebEvent::NotReady => {
+                    // A short network drop: the player reconnects by itself, so give it time.
+                    self.web_dropped |= self.player.engine_playing() || self.player.is_playing();
                     crate::player::set_in_app_device(None);
+                    crate::player::set_in_app_starting(true);
                     self.web_state = WebState::Starting;
+                    self.web_started = Instant::now();
                 }
                 // A song that won't play is a song problem, not a reason to drop the player.
                 WebEvent::Error { kind, message } if kind == "playback_error" || kind == "autoplay_failed" => {
@@ -1500,7 +1616,7 @@ impl App {
         }
         // Spotify's player should register within seconds; don't hold playback back forever.
         // Asleep after 5 minutes without music: the engine's memory is given back.
-        let in_use = self.player.is_playing() && self.player.device().and_then(|d| d.id.clone()) == crate::player::in_app_device();
+        let in_use = self.player.engine_playing() || self.player.is_playing() && self.player.device().and_then(|d| d.id.clone()) == crate::player::in_app_device();
         if self.web_state == WebState::Ready && !in_use {
             let idle = *self.web_idle.get_or_insert_with(Instant::now);
             if idle.elapsed() > Duration::from_secs(300) {
@@ -1514,8 +1630,249 @@ impl App {
         }
         // It should register within seconds. If not, say what the engine last reported.
         if self.web_state == WebState::Starting && self.web_started.elapsed() > Duration::from_secs(30) {
+            if std::mem::take(&mut self.web_dropped) {
+                // It lost Spotify mid-song and never came back: start a fresh one and carry on.
+                self.stop_webplayer();
+                self.resume_watch = Some((Instant::now() - Duration::from_secs(9), 0));
+                return;
+            }
             let last = self.web_log.last().cloned().unwrap_or_else(|| "the engine never reported in".into());
             self.web_failed(format!("Spotify's player didn't connect (last step: {last})."), false);
+        }
+    }
+
+    pub fn retry_in_app(&mut self) {
+        self.solo_down = false;
+        self.stop_webplayer();
+        crate::player::request_in_app_start();
+    }
+
+    /// The player to use for Spotify: Soloist once it's set up, else the web player on Windows
+    /// (it needs the Edge engine), else none, and playback happens on other devices.
+    fn wanted_engine(&self) -> Engine {
+        if self.free_mode() || self.sp.is_none() || !self.s.in_app_playback {
+            return Engine::None;
+        }
+        let pairing = matches!(self.modal, Some(Modal::Soloist { .. }));
+        let ready = self.s.soloist && self.s.soloist_key && (self.s.soloist_paired || pairing) && !self.solo_down;
+        if ready && crate::soloist::installed() {
+            Engine::Soloist
+        } else if cfg!(windows) {
+            Engine::Web
+        } else {
+            Engine::None
+        }
+    }
+
+    fn solo_options(&self) -> crate::soloist::Options {
+        crate::soloist::Options { quality: self.s.soloist_quality, normalize: self.s.soloist_normalize, exclusive: self.s.soloist_exclusive, volume: 0 }
+    }
+
+    /// Offer the set-up once, and finish its steps.
+    fn tick_solo_setup(&mut self, ctx: &egui::Context) {
+        if self.s.soloist && self.s.in_app_playback && !self.s.soloist_offered && !self.free_mode() && self.sp.is_some() && self.modal.is_none() && self.player.has_polled && crate::soloist::supported() {
+            self.s.soloist_offered = true;
+            self.dirty = true;
+            if !self.s.soloist_paired {
+                self.modal = Some(Modal::Soloist { key: String::new() });
+            }
+        }
+        let Some((job, r)) = self.solo_job.as_ref().and_then(|(j, p)| p.ready().map(|r| (*j, r.clone()))) else { return };
+        self.solo_job = None;
+        match r {
+            Err(e) => self.solo_error = e,
+            Ok(()) => {
+                self.solo_error.clear();
+                self.solo_down = false;
+                if job == SoloJob::Key {
+                    // A new key counts from the next start.
+                    self.s.soloist_key = true;
+                    self.dirty = true;
+                    self.stop_webplayer();
+                }
+            }
+        }
+        ctx.request_repaint();
+    }
+
+    pub fn solo_install(&mut self, ctx: &egui::Context) {
+        // The program can't be replaced while it runs.
+        if self.engine == Engine::Soloist {
+            self.stop_webplayer();
+        }
+        self.solo_error.clear();
+        self.solo_got.store(0, Ordering::Relaxed);
+        let (shield, got) = (self.shield.clone(), self.solo_got.clone());
+        self.solo_job = Some((SoloJob::Install, spawn(ctx, move || crate::soloist::install(&shield, &got))));
+    }
+
+    pub fn solo_save_key(&mut self, ctx: &egui::Context, key: String) {
+        if self.engine == Engine::Soloist {
+            self.stop_webplayer();
+        }
+        self.solo_error.clear();
+        self.solo_job = Some((SoloJob::Key, spawn(ctx, move || crate::soloist::save_key(&key))));
+    }
+
+    /// Start Soloist, follow what it says, and find it in Spotify's device list.
+    fn tick_soloist(&mut self, ctx: &egui::Context) {
+        use crate::soloist::{Event, Soloist};
+        use crate::webplayer::WebState;
+        if self.solo_job.is_some() {
+            return; // The program or its key is being replaced.
+        }
+        let requested = crate::player::take_in_app_request();
+        let options = self.solo_options();
+        if self.solo.is_some() && self.solo_options.as_ref() != Some(&options) {
+            // Quality and sound settings apply from its next start: carry on with the song after.
+            self.web_dropped = self.player.engine_playing();
+            self.remember_position();
+            self.stop_webplayer();
+            self.solo_restarted = true;
+        }
+        if self.solo.is_none() {
+            self.solo = Some(Soloist::start(ctx, self.shield.clone(), crate::soloist::Options { volume: self.s.spotify_volume.unwrap_or(70), ..options.clone() }));
+            self.solo_options = Some(options);
+            self.web_state = WebState::Starting;
+            self.web_started = Instant::now();
+            self.web_log.clear();
+            crate::player::set_in_app_status("");
+            crate::player::set_in_app_starting(true);
+        }
+        for ev in self.solo.as_ref().map(|s| s.events()).unwrap_or_default() {
+            match ev {
+                Event::Log(m) => {
+                    self.web_log.push(m);
+                    let n = self.web_log.len();
+                    self.web_log.drain(..n.saturating_sub(8));
+                }
+                Event::LoggedIn(on) => {
+                    self.solo_logged_in = on;
+                    if on && !self.s.soloist_paired {
+                        self.s.soloist_paired = true;
+                        self.dirty = true;
+                    }
+                    if !on && crate::player::in_app_device().is_some() {
+                        self.solo_lost();
+                    }
+                }
+                Event::State(track, pos, paused) => self.player.in_app_state(*track, pos, paused),
+                Event::Volume(v) => {
+                    if self.s.spotify_volume != Some(v) && self.player.volume_target.is_none() && self.solo_logged_in {
+                        self.s.spotify_volume = Some(v);
+                        self.dirty = true;
+                    }
+                }
+                Event::Quality(q) => self.solo_quality = q,
+                Event::Lost => self.solo_lost(),
+                Event::Failed(why) => {
+                    let why = if why.to_lowercase().contains("api key") {
+                        self.s.soloist_key = false; // The guide starts again at the key.
+                        self.dirty = true;
+                        "Soloist needs its key again: Settings → Playback → Spotify Soloist → Set up.".to_string()
+                    } else {
+                        why
+                    };
+                    // The web player takes over where there is one.
+                    self.solo_down = true;
+                    self.web_dropped = false;
+                    self.stop_webplayer();
+                    self.web_state = WebState::Failed(why.clone(), false);
+                    crate::player::set_in_app_status(&why);
+                    crate::player::set_in_app_starting(false);
+                    self.toast(if cfg!(windows) { format!("{why} Using Spotify's web player for now.") } else { why }, ToastKind::Error);
+                    return;
+                }
+            }
+        }
+        // Signed in: Spotify lists it as a device within a moment. Ask until it does.
+        if self.solo_logged_in && crate::player::in_app_device().is_none() {
+            match self.solo_device.as_ref().map(|p| p.ready().cloned()) {
+                None => {
+                    if let Some(sp) = self.sp.clone() {
+                        let name = crate::soloist::device_name();
+                        self.solo_device = Some(spawn(ctx, move || {
+                            std::thread::sleep(Duration::from_millis(700));
+                            Ok(sp.devices()?.into_iter().find(|d| d.name == name).and_then(|d| d.id))
+                        }));
+                    }
+                }
+                Some(None) => {}
+                Some(Some(Ok(Some(id)))) => {
+                    self.solo_device = None;
+                    crate::player::set_in_app_device(Some(id));
+                    crate::player::set_in_app_starting(false);
+                    crate::player::set_in_app_status("");
+                    self.web_state = WebState::Ready;
+                    self.player.poll_soon(Duration::ZERO);
+                    if std::mem::take(&mut self.web_dropped) {
+                        // It was stopped mid-song. After our own restart nothing brings that back.
+                        let ago = if std::mem::take(&mut self.solo_restarted) { 9 } else { 0 };
+                        self.resume_watch = Instant::now().checked_sub(Duration::from_secs(ago)).map(|t| (t, 0));
+                    }
+                }
+                Some(Some(_)) => {
+                    self.solo_device = None;
+                    // Not listed yet: making it the active device gets it there, but never take
+                    // the music away from another device for that.
+                    if self.web_started.elapsed() > Duration::from_secs(6) && !self.player.is_playing()
+                        && let Some(s) = &self.solo {
+                            s.activate();
+                        }
+                }
+            }
+        }
+        let waiting = self.web_started.elapsed();
+        if crate::player::in_app_device().is_none() && waiting > Duration::from_secs(30) {
+            let why = if !self.solo_logged_in {
+                "Soloist isn't signed in to Spotify. If you're online, pair it again: Settings → Playback → Set up."
+            } else {
+                "Soloist runs, but your Spotify account doesn't list it. It may be paired with another account: pick it once in the Spotify app of this account."
+            };
+            if self.web_state == WebState::Starting {
+                self.web_state = WebState::Failed(why.into(), false);
+                crate::player::set_in_app_status(why);
+                crate::player::set_in_app_starting(false);
+            }
+            if requested && cfg!(windows) && self.s.soloist_paired {
+                // Playback was asked for and Soloist can't: let the web player do it.
+                self.solo_down = true;
+                crate::player::request_in_app_start();
+            }
+        }
+    }
+
+    /// Soloist lost Spotify or stopped; it's coming back.
+    fn solo_lost(&mut self) {
+        self.web_dropped |= self.player.engine_playing() || self.player.is_playing();
+        self.remember_position();
+        self.solo_device = None;
+        self.solo_logged_in = false;
+        crate::player::set_in_app_device(None);
+        crate::player::set_in_app_starting(true);
+        self.web_state = crate::webplayer::WebState::Starting;
+        self.web_started = Instant::now();
+    }
+
+    /// Carry on with the last song, in its playlist and where it was, in the default place to play.
+    fn resume_last(&mut self, sp: &Arc<Spotify>, ctx: &egui::Context) {
+        let Some((uri, context, pos)) = self.s.last_spotify.clone() else { return self.player.resume_here(sp, ctx) };
+        let only = PlayRequest { uris: vec![uri.clone()], position_ms: Some(pos), ..Default::default() };
+        let req = match context {
+            // Some contexts (Liked Songs, artists) can't start at a song: then just the song.
+            Some(c) => PlayRequest { context_uri: Some(c), offset_uri: Some(uri), position_ms: Some(pos), fallback: Some(Box::new(only)), ..Default::default() },
+            None => only,
+        };
+        self.player.play(sp, ctx, req);
+    }
+
+    /// Keep where the song is now, so it carries on from there.
+    fn remember_position(&mut self) {
+        let (now, len) = (self.player.progress_ms(), self.player.duration_ms());
+        let uri = self.player.reported_uri().to_string();
+        if let Some((_, _, pos)) = self.s.last_spotify.as_mut().filter(|(u, _, _)| *u == uri) {
+            *pos = resume_point(now, len);
+            self.dirty = true;
         }
     }
 
@@ -1528,7 +1885,10 @@ impl App {
         crate::player::set_in_app_device(None);
         crate::player::set_in_app_starting(false);
         crate::player::set_in_app_status(&msg);
-        self.toast(format!("{msg} Rustify won't start the Spotify app: fix this in Settings → Playback, or turn in-app playback off."), ToastKind::Error);
+        // (A start-up resume is retried quietly: Windows may not be online yet.)
+        if self.resume_watch.is_none() || reconnect {
+            self.toast(format!("{msg} Rustify won't start the Spotify app: fix this in Settings → Playback, or turn in-app playback off."), ToastKind::Error);
+        }
         self.web_state = crate::webplayer::WebState::Failed(msg, reconnect);
     }
 
@@ -1662,6 +2022,13 @@ impl App {
         let Some(sp) = self.sp.clone() else { return };
         match a {
             Action::Play(req) => self.player.play(&sp, ctx, req),
+            // Spotify no longer has a song loaded: start the last one again ourselves.
+            Action::TogglePlay if self.player.state.as_ref().is_none_or(|s| !s.is_playing && !s.device.is_active) => {
+                if !self.player.pending(CmdKind::Play) {
+                    self.remember_position();
+                    self.resume_last(&sp, ctx);
+                }
+            }
             Action::TogglePlay => self.player.toggle(&sp, ctx),
             Action::Next => {
                 if !self.player.disallows().skipping_next {
@@ -1676,7 +2043,7 @@ impl App {
                         None => queue.first().cloned(),
                     };
                     self.player.expect_track(next);
-                    self.player.command(&sp, ctx, CmdKind::Next, "Couldn't skip", |sp| sp.next());
+                    self.player.command(&sp, ctx, CmdKind::Next, "Couldn't skip", |sp| if crate::soloist::control("skip_next", serde_json::Value::Null) { Ok(()) } else { sp.next() });
                 }
             }
             Action::JumpTo(i, t) => {
@@ -1690,7 +2057,7 @@ impl App {
                     self.player.seek(&sp, ctx, 0);
                 } else {
                     self.player.expect_track(None);
-                    self.player.command(&sp, ctx, CmdKind::Prev, "Couldn't go back", |sp| sp.previous());
+                    self.player.command(&sp, ctx, CmdKind::Prev, "Couldn't go back", |sp| if crate::soloist::control("skip_prev", serde_json::Value::Null) { Ok(()) } else { sp.previous() });
                 }
             }
             Action::SeekTo(ms) => self.player.seek(&sp, ctx, ms),
@@ -1701,12 +2068,12 @@ impl App {
                 }
             }
             Action::VolumeBy(d) => {
-                if let Some(v) = self.player.volume() {
+                if let Some(v) = self.shown_volume() {
                     self.player.set_volume((v as i32 + d).clamp(0, 100) as u32);
                 }
             }
             Action::ToggleMute => {
-                if let Some(v) = self.player.volume() {
+                if let Some(v) = self.shown_volume() {
                     let target = if v > 0 { 0 } else { self.player.last_volume.unwrap_or(60).max(10) };
                     self.player.set_volume(target);
                 }
@@ -2306,7 +2673,9 @@ impl App {
         // (Wait for the in-app player first, so the song resumes there rather than in the Spotify app.)
         let web_starting = self.web_state == crate::webplayer::WebState::Starting && self.web_started.elapsed() < Duration::from_secs(25);
         let mut resume = false;
-        if self.resume_pending && self.player.has_polled && !web_starting {
+        // (And for the connection: right after sign-in Windows is often still offline.)
+        let online = self.player.has_polled && self.player.poll_error.is_none();
+        if self.resume_pending && online && !web_starting {
             self.resume_pending = false;
             if !self.player.is_playing() {
                 resume = true;
@@ -2317,11 +2686,13 @@ impl App {
         // network may not be up yet: check, and try again a few times.
         if let Some((at, n)) = self.resume_watch {
             let busy = self.player.pending(CmdKind::Play) || self.player.pending(CmdKind::Transfer);
-            if self.player.is_playing() && self.player.progress_ms() > 1500 {
+            let sounding = self.player.is_playing() && (!crate::player::in_app_only() || self.player.engine_playing() || self.player.device().is_some_and(|d| d.id != crate::player::in_app_device()));
+            if sounding && self.player.progress_ms() > 1500 {
                 self.resume_watch = None;
-            } else if !busy && at.elapsed() > Duration::from_secs(8) {
-                if n >= 3 {
+            } else if !busy && online && !web_starting && at.elapsed() > Duration::from_secs(8) {
+                if n >= 6 {
                     self.resume_watch = None;
+                    self.toast("Couldn't carry on with your last song. Press play to try again.", ToastKind::Error);
                 } else {
                     self.resume_watch = Some((Instant::now(), n + 1));
                     resume = true;
@@ -2329,35 +2700,20 @@ impl App {
             }
         }
         if resume {
-            match self.s.last_spotify.clone() {
-                Some((uri, context, pos)) => {
-                    let only = PlayRequest { uris: vec![uri.clone()], position_ms: Some(pos), ..Default::default() };
-                    let req = match context {
-                        // Some contexts (Liked Songs, artists) can't start at a song: then just the song.
-                        Some(c) => PlayRequest { context_uri: Some(c), offset_uri: Some(uri), position_ms: Some(pos), fallback: Some(Box::new(only)), ..Default::default() },
-                        None => only,
-                    };
-                    self.player.play(&sp, ctx, req);
-                }
-                None => self.player.resume_here(&sp, ctx),
-            }
+            self.resume_last(&sp, ctx);
         }
         // Remember the song (and roughly where in it) and the in-app player's volume for next time.
-        if let Some(st) = &self.player.state {
+        // (Not before the start-up resume is done: Spotify first reports where the last session ended.)
+        if let Some(st) = &self.player.state
+            && !self.resume_pending && self.resume_watch.is_none() {
             if let Some(item) = &st.item {
-                let pos = st.progress_ms.unwrap_or(0);
+                let pos = resume_point(self.player.progress_ms(), item.duration_ms);
                 let context = st.context.as_ref().map(|c| c.uri.clone());
                 if self.s.last_spotify.as_ref().is_none_or(|(u, c, p)| *u != item.uri || *c != context || (st.is_playing && pos.abs_diff(*p) > 20_000)) {
                     self.s.last_spotify = Some((item.uri.clone(), context, pos));
                     self.dirty = true;
                 }
             }
-            if st.device.id.is_some() && st.device.id == crate::player::in_app_device()
-                && let Some(v) = st.device.volume_percent
-                && self.s.spotify_volume != Some(v) {
-                    self.s.spotify_volume = Some(v);
-                    self.dirty = true;
-                }
         }
         // Session validity (first request result).
         if let Some(Some(Err(e))) = self.store.me.as_ref().map(|p| p.ready()) {
@@ -2832,7 +3188,10 @@ impl App {
         self.setup_hotkeys(ctx);
     }
 
-    fn handle_input(&mut self, ctx: &egui::Context) {
+    /// Global shortcuts work whether or not the window is shown.
+    fn take_hotkeys(&mut self, ctx: &egui::Context) {
+        #[cfg(target_os = "android")]
+        let _ = ctx;
         #[cfg(not(target_os = "android"))]
         while let Ok(ev) = hotkey_events(ctx).lock().try_recv() {
             if ev.state == global_hotkey::HotKeyState::Pressed
@@ -2840,6 +3199,9 @@ impl App {
                     self.actions.push(a.clone());
                 }
         }
+    }
+
+    fn handle_input(&mut self, ctx: &egui::Context) {
         // Android's back button: close the player, else go back a page.
         if ctx.input(|i| i.key_pressed(egui::Key::BrowserBack)) && self.rewind.is_none() {
             if self.overlay != Overlay::None {
@@ -3196,11 +3558,72 @@ fn hotkey_events(ctx: &egui::Context) -> &'static parking_lot::Mutex<std::sync::
     })
 }
 
+/// Where to carry on next time: the same spot, or the beginning when the song was nearly over.
+fn resume_point(pos: u64, duration: u64) -> u64 {
+    if duration > 0 && pos + 45_000 > duration { 0 } else { pos }
+}
+
+impl App {
+    /// Give memory back while nobody is looking or nothing plays.
+    fn save_memory(&mut self, ctx: &egui::Context) {
+        let minimized = ctx.input(|i| i.viewport().minimized.unwrap_or(false));
+        // Minimized for a few seconds: drop the artwork and hand unused memory back to Windows.
+        // Everything reloads when the window comes back.
+        match (minimized, self.minimized_at) {
+            (true, None) => self.minimized_at = Some(Instant::now()),
+            (true, Some(t)) if !self.memory_trimmed && t.elapsed() > Duration::from_secs(4) => {
+                self.memory_trimmed = true;
+                ctx.forget_all_images();
+                // Rustify plays Free-mode audio itself: never page that out mid-song.
+                if !(self.free_mode() && self.player.is_playing()) {
+                    release_memory();
+                }
+            }
+            (false, Some(_)) => {
+                self.minimized_at = None;
+                self.memory_trimmed = false;
+            }
+            _ => {}
+        }
+        #[cfg(windows)]
+        let playing = self.player.is_playing() || self.player.engine_playing();
+        #[cfg(windows)]
+        if let Some(w) = &self.webplayer
+            && self.web_low_memory != Some(!playing) {
+                self.web_low_memory = Some(!playing);
+                w.set_low_memory(!playing);
+            }
+    }
+}
+
 impl eframe::App for App {
+    /// Everything that keeps the music going. This also runs while the window is minimized or
+    /// covered; `ui` doesn't, so nothing playback needs may live there.
+    fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        self.tick_volume();
+        self.tick_webplayer(ctx, frame);
+        self.take_hotkeys(ctx);
+        self.tick(ctx);
+        self.process_actions(ctx);
+        self.save_memory(ctx);
+        let (focused, minimized) = ctx.input(|i| (i.viewport().focused.unwrap_or(true), i.viewport().minimized.unwrap_or(false)));
+        if focused && !self.was_focused {
+            // Back in front: show what's playing now, not what was playing at the last slow check.
+            self.player.poll_soon(Duration::ZERO);
+        }
+        self.was_focused = focused;
+        // A shown window repaints faster than this when something on screen moves (see `ui`).
+        let ms = match (self.free_mode() && self.player.is_playing(), self.player.is_playing()) {
+            (true, _) => 500,
+            (_, true) if !minimized => 1000,
+            _ => 3000,
+        };
+        ctx.request_repaint_after(Duration::from_millis(ms));
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
-        self.tick_webplayer(&ctx, frame);
-        if std::env::var_os("RUSTIFY_FPS").is_some() {
+                if std::env::var_os("RUSTIFY_FPS").is_some() {
             // Diagnostics: repaint rate and average UI time per frame (the drivers of CPU use).
             let cpu = frame.info().cpu_usage.unwrap_or(0.0);
             let n = ctx.data_mut(|d| {
@@ -3259,7 +3682,6 @@ impl eframe::App for App {
             trim_image_memory(&ctx);
         }
         self.handle_input(&ctx);
-        self.tick(&ctx);
         self.wants_anim = false;
         self.wants_fast = false;
         self.wants_ambient = false;
@@ -3297,39 +3719,12 @@ impl eframe::App for App {
         self.process_actions(&ctx);
 
         // Repaint only as often as something on screen needs. Background windows get no
-        // animation at all; a minimised one wakes only for playback bookkeeping (media keys and
-        // finished commands wake it straight away).
-        let (focused, minimized) = ctx.input(|i| (i.viewport().focused.unwrap_or(true), i.viewport().minimized.unwrap_or(false)));
-        // Minimized for a few seconds: drop the artwork and hand unused memory back to Windows.
-        // Everything reloads when the window comes back.
-        match (minimized, self.minimized_at) {
-            (true, None) => self.minimized_at = Some(Instant::now()),
-            (true, Some(t)) if !self.memory_trimmed && t.elapsed() > Duration::from_secs(4) => {
-                self.memory_trimmed = true;
-                ctx.forget_all_images();
-                // Rustify plays Free-mode audio itself: never page that out mid-song.
-                if !(self.free_mode() && self.player.is_playing()) {
-                    release_memory();
-                }
-            }
-            (false, Some(_)) => {
-                self.minimized_at = None;
-                self.memory_trimmed = false;
-            }
-            _ => {}
+        // animation at all: `logic` wakes them often enough for playback.
+        if !ctx.input(|i| i.viewport().focused.unwrap_or(true)) {
+            return;
         }
         let playing = self.player.is_playing();
-        #[cfg(windows)]
-        if let Some(w) = &self.webplayer
-            && self.web_low_memory != Some(!playing) {
-                self.web_low_memory = Some(!playing);
-                w.set_low_memory(!playing);
-            }
-        let ms = if minimized {
-            if self.free_mode() && playing { 500 } else { 3000 }
-        } else if !focused {
-            if self.free_mode() && playing { 500 } else if playing { 1000 } else { 3000 }
-        } else if self.wants_fast {
+        let ms = if self.wants_fast {
             16
         } else if self.wants_anim {
             33
@@ -3347,7 +3742,9 @@ impl eframe::App for App {
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.remember_position();
         self.finish_listening();
+        self.solo = None;
         if let Some(si) = &self.sign_in {
             si.cancel.store(true, Ordering::Relaxed);
         }
@@ -3377,6 +3774,14 @@ mod tests {
         }
         assert_eq!(civil_from_days(0), (1970, 1, 1));
         assert_eq!(days_from_civil(2000, 3, 1), 11_017);
+    }
+
+    #[test]
+    fn resume_never_starts_at_the_end() {
+        assert_eq!(resume_point(60_000, 200_000), 60_000);
+        assert_eq!(resume_point(190_000, 200_000), 0);
+        assert_eq!(resume_point(5_000, 30_000), 0);
+        assert_eq!(resume_point(5_000, 0), 5_000);
     }
 
     #[test]
