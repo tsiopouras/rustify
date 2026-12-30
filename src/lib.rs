@@ -7,6 +7,7 @@ mod auth;
 mod backup;
 mod card;
 mod config;
+mod crash;
 mod data;
 mod discord;
 mod doctor;
@@ -51,6 +52,9 @@ fn icon() -> egui::IconData {
 
 /// The desktop app (Windows; Linux for development).
 pub fn run_desktop() -> eframe::Result {
+    crash::watch();
+    #[cfg(windows)]
+    crash::catch_faults();
     report::install_crash_hook();
     update::clean_up();
     let options = eframe::NativeOptions {

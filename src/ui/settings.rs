@@ -416,7 +416,7 @@ pub fn settings(app: &mut App, ui: &mut Ui) {
                     ui.set_max_width(text_w);
                     ui.add_space(6.0);
                     ui.add(egui::Label::new(RichText::new(&name).font(theme::bold(17.0)).color(pal.text)).truncate());
-                    let note = if cfg!(windows) { "Signed in with Spotify · kept safe in Windows Credential Manager" } else { "Signed in with Spotify · kept in a private file" };
+                    let note = if cfg!(windows) { "Signed in with Spotify · encrypted for your Windows account" } else { "Signed in with Spotify · kept in a private file" };
                     ui.add(egui::Label::new(RichText::new(note).size(12.5).color(pal.text_dim)).wrap());
                 });
                 if !phone {

@@ -319,7 +319,8 @@ impl<S: Source> Iterator for Fx<S> {
             return None;
         }
         if self.out_at >= self.channels {
-            if !self.next_frame() {
+            // A damaged file the decoder trips over ends the song, not the app.
+            if !crate::data::guarded(|| self.next_frame()).unwrap_or(false) {
                 self.done = true;
                 return None;
             }

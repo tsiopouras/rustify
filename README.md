@@ -71,6 +71,7 @@ Rustify is a music player for your **real Spotify account**, for **Windows, macO
 - **Smart shuffle**: spreads each artist's songs out instead of bunching them together.
 - **Gapless**: in Free mode the next song is ready before this one ends, so albums flow without a pause.
 - **Song radio**: start a radio from any song, using its artist and the artists you play alongside them.
+- **Crash recovery** (Windows and Linux): a tiny watcher restarts Rustify after a crash. You stay signed in, and a Spotify song carries on where it was. If it keeps crashing right at the start, the watcher stops trying.
 - **Your own music files**: point Rustify at your music folders and it plays them itself, including **lossless FLAC, WAV and ALAC**, with tags and covers.
 - **Sound**: a 10-band equalizer with presets, volume levelling, crossfade, karaoke (singer reduced) and a live visualizer. These apply to everything Rustify plays itself.
 - **Offline**: save Free-mode and YouTube-bridge songs, or whole playlists, to play without internet.
@@ -132,7 +133,7 @@ Spotify requires each independent app to use its own developer key, so Rustify a
 3. Save, open the app's **Settings**, and copy the **Client ID**. You don't need the Client secret.
 4. Paste the Client ID into Rustify, click **Connect with Spotify**, and approve in your browser.
 
-Your session is kept in Windows Credential Manager. Rustify never sees or stores your password or a client secret.
+Your session is kept on your computer in a file encrypted for your Windows account (on other systems, a file only you can read). Rustify never sees or stores your password or a client secret.
 
 Signed in with an older version? Rustify asks you to **Reconnect Spotify** once, so Spotify can grant the extra permission that in-app playback needs (Settings → Playback).
 

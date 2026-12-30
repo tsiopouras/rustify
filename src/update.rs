@@ -130,12 +130,16 @@ pub fn clean_up() {
     });
 }
 
+/// Rustify's program file, also after an update replaced it.
+pub fn program() -> Option<PathBuf> {
+    // Linux names the renamed file: take the one in its place.
+    let s = std::env::current_exe().ok()?.display().to_string();
+    Some(PathBuf::from(s.trim_end_matches(" (deleted)").trim_end_matches(".old")))
+}
+
 /// Start Rustify again (called as the old one closes).
 pub fn relaunch() {
-    if let Ok(exe) = std::env::current_exe() {
-        // Linux names the renamed file: start the one that took its place.
-        let s = exe.display().to_string();
-        let exe = PathBuf::from(s.trim_end_matches(" (deleted)").trim_end_matches(".old"));
+    if let Some(exe) = program() {
         let _ = std::process::Command::new(exe).spawn();
     }
 }

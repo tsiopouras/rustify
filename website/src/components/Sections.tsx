@@ -139,6 +139,7 @@ function Features() {
 
 /* ---------- New in this version ---------- */
 const FRESH: [string, string][] = [
+  ['Comes back after a crash', 'Rustify restarts itself, still signed in, and carries on with your song.'],
   ['Spotify Soloist', 'Spotify’s own small player, inside Rustify. No browser engine and no Spotify app. Rustify sets it up with you.'],
   ['Pick your Spotify quality', 'From Normal to Lossless. Now Playing shows what Spotify really streams.'],
   ['Keeps playing in the background', 'Minimised or behind other windows, the next song always comes, and the right one is on screen when you’re back.'],
@@ -147,7 +148,6 @@ const FRESH: [string, string][] = [
   ['Exclusive sound output', 'Give Spotify’s player the sound card to itself, with nothing mixed in.'],
   ['YouTube on your phone', 'Your PC finds the song and streams it to Rustify on Android. Pair them once with a code.'],
   ['Marketplace', 'The most popular Spicetify extensions, themes and looks, rebuilt for Rustify.'],
-  ['126 themes to pick from', 'Real colours from Dribbblish, Catppuccin, Nord, Comfy and more, plus any theme on GitHub.'],
 ]
 
 function Fresh() {
@@ -312,7 +312,7 @@ function SiteFooter() {
         <div id="privacy" style={{ scrollMarginTop: '100px' }}>
           <div style={h}>Privacy</div>
           <p style={small}>
-            Rustify has no servers and no analytics. Your Spotify sign-in is kept in Windows Credential Manager, and your history and stats
+            Rustify has no servers and no analytics. Your Spotify sign-in is encrypted on your computer, and your history and stats
             stay in a file on your PC. The app talks only to the services you use: Spotify, LRCLIB for lyrics, this site to look for updates (you can turn that off) and, if you turn them on, Audius,
             YouTube through your yt-dlp, ListenBrainz, Last.fm, Discord and lyric translation. This site sets no cookies and loads nothing from other sites.
           </p>

@@ -25,7 +25,7 @@ pub fn scan(folders: &[String]) -> Vec<FreeTrack> {
     }
     files.sort();
     files.dedup();
-    let mut out: Vec<(FreeTrack, u32)> = files.iter().filter_map(|p| read_track(p)).collect();
+    let mut out: Vec<(FreeTrack, u32)> = files.iter().filter_map(|p| crate::data::guarded(|| read_track(p)).flatten()).collect();
     out.sort_by(|a, b| (a.0.artist.to_lowercase(), a.0.album.to_lowercase(), a.1, a.0.title.to_lowercase()).cmp(&(b.0.artist.to_lowercase(), b.0.album.to_lowercase(), b.1, b.0.title.to_lowercase())));
     out.into_iter().map(|(t, _)| t).collect()
 }

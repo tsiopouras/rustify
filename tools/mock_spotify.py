@@ -159,6 +159,9 @@ class H(BaseHTTPRequestHandler):
             seed = p[5:-4]
             if seed not in _cover_cache: _cover_cache[seed] = cover(seed, 300)
             return self.send(200, raw=_cover_cache[seed], ctype="image/png")
+        if p == "/mock/tokens":
+            if "ttl" in q: state["ttl"] = int(q["ttl"][0])
+            return self.send(200, {k: state.get(k) for k in ("renewals", "refused", "refresh")})
         if p == "/mock/lost":  # Spotify "forgets" that something plays (204), as it sometimes does
             state["lost"] = q["on"][0] == "1"
             return self.send(204)
@@ -221,7 +224,14 @@ class H(BaseHTTPRequestHandler):
             return self.send(200, {"results": [{"wrapperType": "collection", "collectionName": al["name"]}] + [
                 {"wrapperType": "track", "trackId": 9000 + i, "trackName": t["name"], "artistName": t["artists"][0]["name"]} for i, t in enumerate(tracks) if t["album"]["id"] == al["id"]]})
         if p == "/api/token":
-            return self.send(200, {"access_token": "mock", "refresh_token": "mock-refresh", "expires_in": 3600, "scope": "user-read-private streaming user-read-email"})
+            # Like Spotify: each renewal replaces the refresh token, and a used one is refused.
+            sent = parse_qs(body.decode()).get("refresh_token", [None])[0]
+            if sent and state.get("refresh") and sent != state["refresh"]:
+                state["refused"] = state.get("refused", 0) + 1
+                return self.send(400, {"error": "invalid_grant", "error_description": "Refresh token revoked"})
+            state["renewals"] = state.get("renewals", 0) + 1
+            state["refresh"] = f"mock-refresh-{state['renewals']}"
+            return self.send(200, {"access_token": "mock", "refresh_token": state["refresh"], "expires_in": state.get("ttl", 3600), "scope": "user-read-private streaming user-read-email"})
         if p == "/api/get":
             t = next((t for t in tracks if t["name"] == q.get("track_name", [""])[0]), None)
             if not t: return self.send(404, {})

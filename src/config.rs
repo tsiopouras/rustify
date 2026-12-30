@@ -318,6 +318,8 @@ pub struct Settings {
     pub last_free: Option<(crate::free::FreeTrack, Option<String>)>,
     /// Spotify mode: the last song, where it was playing from and how far in, resumed at Windows start-up.
     pub last_spotify: Option<(String, Option<String>, u64)>,
+    /// (playing, minimized) right now, to come back the same way after a crash.
+    pub was: (bool, bool),
     /// Spotify mode: the volume of Rustify's own player, set again whenever it starts.
     pub spotify_volume: Option<u32>,
     /// Mini player: the tall card layout (big artwork) instead of the compact bar.
@@ -429,6 +431,7 @@ impl Default for Settings {
             shield: ShieldSettings::default(),
             last_free: None,
             last_spotify: None,
+            was: (false, false),
             spotify_volume: None,
             mini_card: false,
             mini_pinned: true,
@@ -517,11 +520,17 @@ impl Settings {
                 Err(_) => {
                     // Keep the unreadable file instead of overwriting it with defaults on the next save.
                     let _ = std::fs::copy(Self::path(), Self::path().with_extension("json.unreadable"));
-                    Settings::default()
+                    Self::previous()
                 }
             },
-            Err(_) => Settings::default(),
+            Err(_) => Self::previous(),
         }
+    }
+
+    /// The save before the last one, for when the newest was lost or damaged in a crash.
+    fn previous() -> Self {
+        let text = std::fs::read_to_string(Self::path().with_extension("json.bak")).unwrap_or_default();
+        serde_json::from_str::<Settings>(&text).map(Self::sanitized).unwrap_or_default()
     }
 
     fn sanitized(mut self) -> Self {
@@ -547,7 +556,8 @@ impl Settings {
     pub fn save(&self) -> std::io::Result<()> {
         let path = Self::path();
         let tmp = path.with_extension("json.tmp");
-        std::fs::write(&tmp, serde_json::to_vec_pretty(self).unwrap_or_default())?;
+        std::fs::write(&tmp, serde_json::to_vec_pretty(self)?)?;
+        let _ = std::fs::rename(&path, path.with_extension("json.bak"));
         std::fs::rename(tmp, path)
     }
 

@@ -595,7 +595,22 @@ impl Spotify {
     pub fn access_token(&self, force_refresh: bool) -> ApiResult<String> {
         let mut tok = self.token.lock();
         if force_refresh || tok.expires_soon() {
-            match auth::refresh(&self.client_id, &self.shield, &tok.refresh_token) {
+            // Renewing replaces the saved sign-in: when another copy of Rustify did it, use its one.
+            if let Some(t) = auth::newer_token(&tok) {
+                *tok = t;
+                if !tok.expires_soon() {
+                    return Ok(tok.access_token.clone());
+                }
+            }
+            let mut renewed = auth::refresh(&self.client_id, &self.shield, &tok.refresh_token);
+            if renewed.as_ref().is_err_and(|e| e == auth::REVOKED) {
+                // Both at the same moment? Give the other one time to save.
+                std::thread::sleep(Duration::from_secs(1));
+                if let Some(t) = auth::newer_token(&tok) {
+                    renewed = if t.expires_soon() { auth::refresh(&self.client_id, &self.shield, &t.refresh_token) } else { Ok(t) };
+                }
+            }
+            match renewed {
                 Ok(t) => *tok = t,
                 Err(e) if e == auth::REVOKED => return Err(ApiError::SessionExpired),
                 Err(e) if e.starts_with("Couldn't reach") => return Err(ApiError::Network(e)),

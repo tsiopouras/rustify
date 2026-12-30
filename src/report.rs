@@ -36,8 +36,11 @@ fn redact(s: &str) -> String {
 }
 
 pub fn log(msg: impl AsRef<str>) {
-    let line = format!("{} {}\n", stamp(), redact(msg.as_ref()).replace('\n', " | "));
-    let _guard = LOCK.lock();
+    append(&format!("{} {}", stamp(), redact(msg.as_ref())), LOCK.lock());
+}
+
+fn append(line: &str, _guard: parking_lot::MutexGuard<'_, ()>) {
+    let line = format!("{}\n", line.replace('\n', " | "));
     let path = log_path();
     if std::fs::metadata(&path).is_ok_and(|m| m.len() > MAX) {
         let _ = std::fs::rename(&path, path.with_extension("old.log"));
@@ -52,12 +55,24 @@ pub fn install_crash_hook() {
     let _ = std::fs::create_dir_all(config_dir());
     log(format!("Rustify {} started ({} {})", env!("CARGO_PKG_VERSION"), std::env::consts::OS, std::env::consts::ARCH));
     let before = std::panic::take_hook();
+    let main = std::thread::current().id();
     std::panic::set_hook(Box::new(move |info| {
         let text = redact(&format!("{} Rustify {} crashed on thread “{}”: {info}", stamp(), env!("CARGO_PKG_VERSION"), std::thread::current().name().unwrap_or("?")));
-        // Only the file: the log's lock may be held by the thread that crashed.
-        let _ = std::fs::write(crash_path(), &text);
+        if std::thread::current().id() == main {
+            let _ = std::fs::write(crash_path(), &text);
+        } else if let Some(guard) = LOCK.try_lock() {
+            // A background job: only that job stops. (The lock may be held by the thread that crashed.)
+            append(&text.replace("crashed on", "had an error on"), guard);
+        }
         before(info);
     }));
+}
+
+/// Write down a crash Rust didn't see, unless the program already said more about it.
+pub fn note_crash(why: &str) {
+    if !crash_path().exists() {
+        let _ = std::fs::write(crash_path(), format!("{} Rustify {} crashed: {why}", stamp(), env!("CARGO_PKG_VERSION")));
+    }
 }
 
 /// The crash from last time, if there was one (told once).

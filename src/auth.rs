@@ -1,6 +1,6 @@
 //! Spotify sign-in: Authorization Code with PKCE over a loopback redirect.
-//! No client secret is ever needed or stored. The refresh token is kept in the
-//! Windows Credential Manager (or a user-only file on other platforms).
+//! No client secret is ever needed or stored. The refresh token is kept in
+//! a file encrypted for this Windows user (or a user-only file on other platforms).
 
 use crate::net::{agent, Shield};
 use base64::Engine;
@@ -49,6 +49,9 @@ pub struct Token {
     /// Permissions Spotify granted, space separated (empty for sessions saved by older versions).
     #[serde(default)]
     pub scope: String,
+    /// The Spotify app it belongs to (empty for sessions saved by older versions).
+    #[serde(default)]
+    pub client_id: String,
 }
 
 impl Token {
@@ -271,6 +274,7 @@ fn token_request(shield: &Shield, form: &[(&str, &str)], old_refresh: Option<&st
             .ok_or("Spotify didn't return a refresh token.")?,
         expires_at: now_secs() + t.expires_in,
         scope: t.scope.unwrap_or_default(),
+        client_id: form.iter().find(|(k, _)| *k == "client_id").map(|(_, v)| v.to_string()).unwrap_or_default(),
     };
     store_token(&token);
     Ok(token)
@@ -279,58 +283,108 @@ fn token_request(shield: &Shield, form: &[(&str, &str)], old_refresh: Option<&st
 // ---------------------------------------------------------------------------------------------
 // Secure token storage
 
+//
+// One file, replaced in a single step so a crash can't leave half of it. On Windows it's encrypted
+// for this Windows user (DPAPI); elsewhere only this user can read it. Older versions used the
+// Windows Credential Manager, which refuses anything over 2,560 bytes: a sign-in that outgrew it
+// was silently not saved, and the next start had only an outdated one.
+
+fn token_path() -> std::path::PathBuf {
+    crate::config::config_dir().join(if cfg!(windows) { "session.bin" } else { "session.json" })
+}
+
+pub fn store_token(token: &Token) {
+    if let Err(e) = write_token(token) {
+        crate::report::log(format!("Couldn't save the Spotify sign-in: {e}"));
+        return;
+    }
+    #[cfg(windows)]
+    forget_old_entry();
+}
+
+fn write_token(token: &Token) -> std::io::Result<()> {
+    let bytes = protect(serde_json::to_vec(token)?)?;
+    let tmp = token_path().with_extension("tmp");
+    let mut open = std::fs::OpenOptions::new();
+    open.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut open, 0o600);
+    let mut f = open.open(&tmp)?;
+    f.write_all(&bytes)?;
+    f.sync_all()?;
+    drop(f);
+    std::fs::rename(tmp, token_path())
+}
+
+pub fn load_token() -> Option<Token> {
+    let saved = std::fs::read(token_path()).ok().and_then(|b| unprotect(b).ok()).and_then(|b| serde_json::from_slice(&b).ok());
+    #[cfg(windows)]
+    let saved = saved.or_else(|| serde_json::from_str(&old_entry()?.get_password().ok()?).ok());
+    saved
+}
+
+pub fn clear_token() {
+    let _ = std::fs::remove_file(token_path());
+    #[cfg(windows)]
+    forget_old_entry();
+}
+
+/// The saved sign-in, if another copy of Rustify renewed it since `mine` was read.
+pub fn newer_token(mine: &Token) -> Option<Token> {
+    load_token().filter(|t| t.refresh_token != mine.refresh_token && (t.client_id == mine.client_id || mine.client_id.is_empty()))
+}
+
 #[cfg(windows)]
-fn entry() -> Option<keyring::Entry> {
+fn old_entry() -> Option<keyring::Entry> {
     keyring::Entry::new("Rustify", "spotify-session").ok()
 }
 
 #[cfg(windows)]
-pub fn store_token(token: &Token) {
-    if let (Some(e), Ok(json)) = (entry(), serde_json::to_string(token)) {
-        let _ = e.set_password(&json);
-    }
-}
-
-#[cfg(windows)]
-pub fn load_token() -> Option<Token> {
-    serde_json::from_str(&entry()?.get_password().ok()?).ok()
-}
-
-#[cfg(windows)]
-pub fn clear_token() {
-    if let Some(e) = entry() {
+fn forget_old_entry() {
+    if let Some(e) = old_entry() {
         let _ = e.delete_credential();
     }
 }
 
 #[cfg(not(windows))]
-fn token_path() -> std::path::PathBuf {
-    crate::config::config_dir().join("session.json")
+fn protect(bytes: Vec<u8>) -> std::io::Result<Vec<u8>> {
+    Ok(bytes)
 }
 
 #[cfg(not(windows))]
-pub fn store_token(token: &Token) {
-    use std::os::unix::fs::OpenOptionsExt;
-    let path = token_path();
-    if let Ok(mut f) = std::fs::OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .mode(0o600)
-        .open(&path)
-    {
-        let _ = f.write_all(serde_json::to_string(token).unwrap_or_default().as_bytes());
+fn unprotect(bytes: Vec<u8>) -> std::io::Result<Vec<u8>> {
+    Ok(bytes)
+}
+
+#[cfg(windows)]
+fn protect(bytes: Vec<u8>) -> std::io::Result<Vec<u8>> {
+    dpapi(bytes, true)
+}
+
+#[cfg(windows)]
+fn unprotect(bytes: Vec<u8>) -> std::io::Result<Vec<u8>> {
+    dpapi(bytes, false)
+}
+
+#[cfg(windows)]
+fn dpapi(mut bytes: Vec<u8>, lock: bool) -> std::io::Result<Vec<u8>> {
+    use windows::Win32::Foundation::{LocalFree, HLOCAL};
+    use windows::Win32::Security::Cryptography::{CryptProtectData, CryptUnprotectData, CRYPTPROTECT_UI_FORBIDDEN, CRYPT_INTEGER_BLOB};
+    let input = CRYPT_INTEGER_BLOB { cbData: bytes.len() as u32, pbData: bytes.as_mut_ptr() };
+    let mut out = CRYPT_INTEGER_BLOB::default();
+    // SAFETY: `input` points into `bytes`, which outlives the call; Windows allocates `out`, which
+    // is copied and then freed the way its documentation asks.
+    unsafe {
+        if lock {
+            CryptProtectData(&input, windows::core::PCWSTR::null(), None, None, None, CRYPTPROTECT_UI_FORBIDDEN, &mut out)
+        } else {
+            CryptUnprotectData(&input, None, None, None, None, CRYPTPROTECT_UI_FORBIDDEN, &mut out)
+        }
+        .map_err(std::io::Error::other)?;
+        let data = std::slice::from_raw_parts(out.pbData, out.cbData as usize).to_vec();
+        LocalFree(Some(HLOCAL(out.pbData.cast())));
+        Ok(data)
     }
-}
-
-#[cfg(not(windows))]
-pub fn load_token() -> Option<Token> {
-    serde_json::from_str(&std::fs::read_to_string(token_path()).ok()?).ok()
-}
-
-#[cfg(not(windows))]
-pub fn clear_token() {
-    let _ = std::fs::remove_file(token_path());
 }
 
 #[cfg(test)]
@@ -364,5 +418,11 @@ mod tests {
         let v = random_string(96);
         assert_eq!(v.len(), 96);
         assert!(v.chars().all(|c| c.is_ascii_alphanumeric() || "-._~".contains(c)));
+    }
+
+    #[test]
+    fn sessions_from_older_versions_still_load() {
+        let t: Token = serde_json::from_str(r#"{"access_token":"a","refresh_token":"r","expires_at":5}"#).unwrap();
+        assert!(t.client_id.is_empty() && t.scope.is_empty());
     }
 }

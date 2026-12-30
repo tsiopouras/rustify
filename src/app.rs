@@ -565,7 +565,18 @@ pub struct App {
 
 impl App {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
-        let s = Settings::load();
+        let mut s = Settings::load();
+        let token = auth::load_token();
+        // The settings were lost but the sign-in wasn't: it knows which Spotify app it belongs to.
+        if let Some(t) = token.as_ref().filter(|t| auth::valid_client_id(&t.client_id) && !auth::valid_client_id(&s.client_id)) {
+            s.client_id = t.client_id.clone();
+            s.onboarding_done = true;
+        }
+        let arg = |name: &str| std::env::args().any(|a| a == name);
+        // Back after a crash: the same way it was.
+        let recovered = arg(crate::crash::RECOVERED);
+        let start_minimized = if recovered { s.was.1 } else { arg("--minimized") };
+        let resume_pending = if recovered { s.was.0 && !arg(crate::crash::SAFE) } else { arg("--minimized") };
         let shield = Shield::new(s.shield.clone(), s.lyrics_enabled);
         let scrobble_shield = shield.clone();
         theme::install_fonts(&cc.egui_ctx);
@@ -703,14 +714,14 @@ impl App {
             overlay_hide_lyrics: false,
             size_checked: false,
             phone: cfg!(target_os = "android"),
-            start_minimized: std::env::args().any(|a| a == "--minimized"),
+            start_minimized,
             minimize_sent: false,
             launched: Instant::now(),
             minimized_at: None,
             was_focused: true,
             memory_trimmed: false,
             web_low_memory: None,
-            resume_pending: std::env::args().any(|a| a == "--minimized"),
+            resume_pending,
             resume_watch: None,
             drift: 0.0,
             scroll_to_top: false,
@@ -734,7 +745,7 @@ impl App {
         app.register_free(&lib);
         // Restore a saved session; the access token is refreshed lazily on first use.
         if auth::valid_client_id(&app.s.client_id)
-            && let Some(token) = auth::load_token() {
+            && let Some(token) = token {
                 app.start_session(&cc.egui_ctx, token);
             }
         app.setup_hotkeys(&cc.egui_ctx);
@@ -748,7 +759,9 @@ impl App {
         app.rescan_local(&cc.egui_ctx);
         app.apply_sound();
         crate::free::set_keep_played(app.s.keep_played_mb);
-        if crash.is_some() {
+        if recovered {
+            app.toast("Rustify ran into a problem and restarted itself. You can see why in Settings: “Something not working?” → Report.", ToastKind::Info);
+        } else if crash.is_some() {
             app.modal = Some(Modal::Report { text: app.report_text(), crashed: true });
         }
         app
@@ -3000,6 +3013,12 @@ impl App {
 
         self.tick_discord();
 
+        let was = (self.player.is_playing(), ctx.input(|i| i.viewport().minimized.unwrap_or(false)));
+        // (Not while a resume is still on its way: another crash should try it again.)
+        if self.s.was != was && !self.resume_pending && self.resume_watch.is_none() {
+            self.s.was = was;
+            self.dirty = true;
+        }
         // Settings persistence (debounced).
         if self.dirty && self.last_save.elapsed() > Duration::from_millis(600) {
             self.flush_settings();

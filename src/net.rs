@@ -464,7 +464,7 @@ impl ArtLoader {
                         // Newest first: what's on screen right now loads before what scrolled away.
                         jobs.pop_back().unwrap()
                     };
-                    let result = fetch_art(&shield, &uri).map(Arc::from);
+                    let result = crate::data::guarded(|| fetch_art(&shield, &uri)).unwrap_or_else(|| Err("unreadable picture".into())).map(Arc::from);
                     if let Some(e) = cache.lock().get_mut(&uri) {
                         *e = Poll::Ready(result);
                     }

@@ -1,6 +1,6 @@
 [package]
 name = "rustify"
-version = "1.6.0"
+version = "1.6.1"
 edition = "2024"
 description = "Rustify — a premium Spotify-connected desktop music player written in Rust"
 authors = ["Trampis", "Gvnx", "Claude"]
@@ -52,7 +52,7 @@ wry = "0.58"
 # Windows media controls: song, cover and buttons in the volume popup and on the lock screen.
 souvlaki = "0.9"
 # Taskbar thumbnail buttons (previous / play-pause / next).
-windows = { version = "0.62", features = ["Win32_Foundation", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging", "Win32_Graphics_Gdi", "Win32_System_Com", "Win32_System_ProcessStatus", "Win32_System_JobObjects", "Win32_Security", "Win32_System_Threading"] }
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging", "Win32_Graphics_Gdi", "Win32_System_Com", "Win32_System_ProcessStatus", "Win32_System_JobObjects", "Win32_Security", "Win32_Security_Cryptography", "Win32_System_Diagnostics_Debug", "Win32_System_Kernel", "Win32_System_LibraryLoader", "Win32_System_Threading"] }
 # The same WebView2 bindings wry uses, to put the player engine in low-memory mode.
 webview2-com = "0.39"
 
@@ -76,4 +76,5 @@ opt-level = 3
 lto = "fat"
 codegen-units = 1
 strip = true
-panic = "abort"
+# A background job that fails must not take the whole app down.
+panic = "unwind"

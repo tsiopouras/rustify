@@ -12,11 +12,57 @@ use std::time::Duration;
 
 pub type Load<T> = Promise<ApiResult<T>>;
 
+/// What a background job answers when it failed inside (an unread bug, a file no decoder expects).
+pub trait Broken {
+    fn broken() -> Self;
+}
+const BROKEN: &str = "Something went wrong inside Rustify. Try again.";
+impl<T> Broken for Result<T, String> {
+    fn broken() -> Self {
+        Err(BROKEN.into())
+    }
+}
+impl<T> Broken for ApiResult<T> {
+    fn broken() -> Self {
+        Err(ApiError::Status { status: 0, message: BROKEN.into() })
+    }
+}
+impl<T> Broken for Option<T> {
+    fn broken() -> Self {
+        None
+    }
+}
+
+impl<T> Broken for Vec<T> {
+    fn broken() -> Self {
+        Vec::new()
+    }
+}
+impl<T: Default> Broken for Arc<T> {
+    fn broken() -> Self {
+        Default::default()
+    }
+}
+impl<A: Default, B: Broken> Broken for (A, B) {
+    fn broken() -> Self {
+        (A::default(), B::broken())
+    }
+}
+macro_rules! broken_is_default {
+    ($($t:ty),*) => { $(impl Broken for $t { fn broken() -> Self { Default::default() } })* };
+}
+broken_is_default!((), i32, u32, u64, usize);
+
+/// Run a job without letting an error inside it spread. (The crash hook writes it in the log.)
+pub fn guarded<T>(f: impl FnOnce() -> T) -> Option<T> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).ok()
+}
+
 /// Run `f` on a worker thread; the UI repaints when it finishes.
-pub fn spawn<T: Send + 'static>(ctx: &egui::Context, f: impl FnOnce() -> T + Send + 'static) -> Promise<T> {
+pub fn spawn<T: Broken + Send + 'static>(ctx: &egui::Context, f: impl FnOnce() -> T + Send + 'static) -> Promise<T> {
     let ctx = ctx.clone();
     Promise::spawn_thread("rustify-task", move || {
-        let out = f();
+        let out = guarded(f).unwrap_or_else(T::broken);
         ctx.request_repaint();
         out
     })
@@ -56,13 +102,14 @@ impl<T: DeserializeOwned + Send + 'static> Pager<T> {
                 let mut url = Some(first);
                 let mut first_page = true;
                 while let Some(u) = url.take() {
-                    let result = match sp.page::<T>(&u, wrapper) {
+                    let result = guarded(|| match sp.page::<T>(&u, wrapper) {
                         // Some endpoints cap `limit` lower for development-mode apps: retry smaller.
                         Err(ApiError::Status { status: 400, .. }) if first_page && u.contains("limit=50") => {
                             sp.page::<T>(&u.replace("limit=50", "limit=10"), wrapper)
                         }
                         r => r,
-                    };
+                    })
+                    .unwrap_or_else(Broken::broken);
                     first_page = false;
                     let Some(state) = weak.upgrade() else { return };
                     let mut s = state.lock();
@@ -175,7 +222,7 @@ impl Store {
             let batch: Vec<String> = self.saved_wanted.drain(..n).collect();
             let sp = sp.clone();
             self.saved_inflight = Some(spawn(ctx, move || {
-                let r = sp.library_contains(&batch);
+                let r = guarded(|| sp.library_contains(&batch)).unwrap_or_else(Broken::broken);
                 (batch, r)
             }));
         }
@@ -201,5 +248,17 @@ impl Store {
         for u in uris {
             self.saved.entry(u).or_insert(true);
         }
+    }
+}
+
+#[cfg(test)]
+mod broken_tests {
+    use super::*;
+
+    #[test]
+    fn a_failing_job_answers_instead_of_crashing() {
+        let ctx = egui::Context::default();
+        let job: Promise<Result<u8, String>> = spawn(&ctx, || panic!("bad picture"));
+        assert_eq!(job.block_and_take(), Err(BROKEN.into()));
     }
 }
