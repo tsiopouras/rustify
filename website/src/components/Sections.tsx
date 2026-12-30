@@ -139,7 +139,7 @@ function Features() {
 
 /* ---------- New in this version ---------- */
 const FRESH: [string, string][] = [
-  ['Comes back after a crash', 'Rustify restarts itself, still signed in, and carries on with your song.'],
+  ['Comes back after a crash', 'Rustify restarts itself and carries on with your song. Even when the whole PC crashes, you stay signed in.'],
   ['Spotify Soloist', 'Spotify’s own small player, inside Rustify. No browser engine and no Spotify app. Rustify sets it up with you.'],
   ['Pick your Spotify quality', 'From Normal to Lossless. Now Playing shows what Spotify really streams.'],
   ['Keeps playing in the background', 'Minimised or behind other windows, the next song always comes, and the right one is on screen when you’re back.'],

@@ -71,7 +71,7 @@ Rustify is a music player for your **real Spotify account**, for **Windows, macO
 - **Smart shuffle**: spreads each artist's songs out instead of bunching them together.
 - **Gapless**: in Free mode the next song is ready before this one ends, so albums flow without a pause.
 - **Song radio**: start a radio from any song, using its artist and the artists you play alongside them.
-- **Crash recovery** (Windows and Linux): a tiny watcher restarts Rustify after a crash. You stay signed in, and a Spotify song carries on where it was. If it keeps crashing right at the start, the watcher stops trying.
+- **Crash recovery** (Windows and Linux): a tiny watcher restarts Rustify after a crash. You stay signed in, and a Spotify song carries on where it was. If it keeps crashing right at the start, the watcher stops trying. If the whole computer crashes, your sign-in, settings, history and playlists survive too: they're written so a sudden restart can't leave them empty.
 - **Your own music files**: point Rustify at your music folders and it plays them itself, including **lossless FLAC, WAV and ALAC**, with tags and covers.
 - **Sound**: a 10-band equalizer with presets, volume levelling, crossfade, karaoke (singer reduced) and a live visualizer. These apply to everything Rustify plays itself.
 - **Offline**: save Free-mode and YouTube-bridge songs, or whole playlists, to play without internet.

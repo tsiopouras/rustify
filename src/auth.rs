@@ -284,7 +284,7 @@ fn token_request(shield: &Shield, form: &[(&str, &str)], old_refresh: Option<&st
 // Secure token storage
 
 //
-// One file, replaced in a single step so a crash can't leave half of it. On Windows it's encrypted
+// Two copies, each replaced in a single step so a crash can't leave half of one. On Windows it's encrypted
 // for this Windows user (DPAPI); elsewhere only this user can read it. Older versions used the
 // Windows Credential Manager, which refuses anything over 2,560 bytes: a sign-in that outgrew it
 // was silently not saved, and the next start had only an outdated one.
@@ -302,22 +302,31 @@ pub fn store_token(token: &Token) {
     forget_old_entry();
 }
 
+/// Twice, one after the other: a computer crash (or bad memory) can spoil at most one of them.
 fn write_token(token: &Token) -> std::io::Result<()> {
     let bytes = protect(serde_json::to_vec(token)?)?;
-    let tmp = token_path().with_extension("tmp");
-    let mut open = std::fs::OpenOptions::new();
-    open.write(true).create(true).truncate(true);
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(&mut open, 0o600);
-    let mut f = open.open(&tmp)?;
-    f.write_all(&bytes)?;
-    f.sync_all()?;
-    drop(f);
-    std::fs::rename(tmp, token_path())
+    let first = crate::config::write_safely(&token_path(), &bytes);
+    let second = crate::config::write_safely(&token_path().with_extension("bak"), &bytes);
+    first.or(second)
 }
 
-pub fn load_token() -> Option<Token> {
-    let saved = std::fs::read(token_path()).ok().and_then(|b| unprotect(b).ok()).and_then(|b| serde_json::from_slice(&b).ok());
+/// Both saved copies (`None` where one is missing or damaged).
+fn copies() -> [Option<Token>; 2] {
+    [token_path(), token_path().with_extension("bak")].map(|p| serde_json::from_slice(&unprotect(std::fs::read(p).ok()?).ok()?).ok())
+}
+
+/// The saved sign-in at start-up. A damaged or missing copy is made again right away, so the next
+/// computer crash finds two good ones again.
+pub fn restore_token() -> Option<Token> {
+    let token = load_token()?;
+    if copies().iter().any(|c| c.as_ref().is_none_or(|c| c.refresh_token != token.refresh_token)) {
+        store_token(&token);
+    }
+    Some(token)
+}
+
+fn load_token() -> Option<Token> {
+    let saved = copies().into_iter().flatten().max_by_key(|t| t.expires_at);
     #[cfg(windows)]
     let saved = saved.or_else(|| serde_json::from_str(&old_entry()?.get_password().ok()?).ok());
     saved
@@ -325,6 +334,7 @@ pub fn load_token() -> Option<Token> {
 
 pub fn clear_token() {
     let _ = std::fs::remove_file(token_path());
+    let _ = std::fs::remove_file(token_path().with_extension("bak"));
     #[cfg(windows)]
     forget_old_entry();
 }

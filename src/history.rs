@@ -10,7 +10,7 @@ use std::io::Write;
 /// Shortest listen that counts as a play.
 pub const MIN_PLAY_MS: u64 = 30_000;
 
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
 pub struct Play {
     /// When it started (Unix seconds).
     pub ts: i64,
@@ -38,11 +38,14 @@ fn path() -> std::path::PathBuf {
     crate::config::config_dir().join("history.jsonl")
 }
 
+/// Line by line, past whatever a computer crash left in between (zeros, half a line, garbage).
+fn parse(file: &[u8]) -> Vec<Play> {
+    file.split(|b| matches!(b, b'\n' | 0)).filter_map(|l| serde_json::from_slice(l).ok()).collect()
+}
+
 impl History {
     pub fn load() -> Self {
-        let plays = std::fs::read_to_string(path())
-            .map(|t| t.lines().filter_map(|l| serde_json::from_str::<Play>(l).ok()).collect())
-            .unwrap_or_default();
+        let plays = parse(&std::fs::read(path()).unwrap_or_default());
         let mut h = Self { plays };
         h.plays.sort_by_key(|p| p.ts);
         h
@@ -56,7 +59,7 @@ impl History {
         if let Ok(line) = serde_json::to_string(&p) {
             let _ = std::fs::create_dir_all(crate::config::config_dir());
             if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path()) {
-                let _ = writeln!(f, "{line}");
+                let _ = writeln!(f, "{line}").and_then(|_| f.sync_data());
             }
         }
         let at = self.plays.partition_point(|x| x.ts <= p.ts);
@@ -282,5 +285,14 @@ mod tests {
         // `add` writes to disk only for real plays; this one is rejected before that.
         h.add(p);
         assert!(h.plays.is_empty());
+    }
+
+    #[test]
+    fn history_survives_a_computer_crash() {
+        let line = serde_json::to_string(&Play { ts: 1, ..Default::default() }).unwrap();
+        let mut file = format!("{line}\n").into_bytes();
+        file.extend([0, 0, 0, 0xFF, 0xFE, b'\n', 0, 0]);
+        file.extend(format!("{line}\n").bytes());
+        assert_eq!(parse(&file).len(), 2);
     }
 }

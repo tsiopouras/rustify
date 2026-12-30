@@ -508,6 +508,31 @@ pub fn cache_dir() -> PathBuf {
     .clone()
 }
 
+/// Replace a file so that even the computer crashing or losing power leaves the old or the new one:
+/// without the syncs, a file renamed just before comes back empty.
+pub fn write_safely(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
+    // (Its own name for each copy of Rustify, so two can't write into the same one.)
+    let tmp = path.with_added_extension(format!("{}.tmp", std::process::id()));
+    let mut open = std::fs::OpenOptions::new();
+    open.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut open, 0o600);
+    let mut f = open.open(&tmp)?;
+    std::io::Write::write_all(&mut f, bytes)?;
+    f.sync_all()?;
+    drop(f);
+    std::fs::rename(&tmp, path)?;
+    // The rename itself has to reach the disk too.
+    #[cfg(unix)]
+    let renamed = path.parent().map(std::fs::File::open);
+    #[cfg(windows)]
+    let renamed = Some(std::fs::OpenOptions::new().write(true).open(path));
+    if let Some(Ok(f)) = renamed {
+        let _ = f.sync_all();
+    }
+    Ok(())
+}
+
 impl Settings {
     fn path() -> PathBuf {
         config_dir().join("settings.json")
@@ -516,7 +541,11 @@ impl Settings {
     pub fn load() -> Self {
         match std::fs::read_to_string(Self::path()) {
             Ok(text) => match serde_json::from_str::<Settings>(&text) {
-                Ok(s) => s.sanitized(),
+                Ok(s) => {
+                    // Known good: a copy that's really on the disk. (`save` runs too often to wait for it.)
+                    let _ = write_safely(&Self::path().with_extension("json.bak"), text.as_bytes());
+                    s.sanitized()
+                }
                 Err(_) => {
                     // Keep the unreadable file instead of overwriting it with defaults on the next save.
                     let _ = std::fs::copy(Self::path(), Self::path().with_extension("json.unreadable"));
@@ -527,7 +556,7 @@ impl Settings {
         }
     }
 
-    /// The save before the last one, for when the newest was lost or damaged in a crash.
+    /// The settings as they were at the last start, for when the newest were lost or damaged in a crash.
     fn previous() -> Self {
         let text = std::fs::read_to_string(Self::path().with_extension("json.bak")).unwrap_or_default();
         serde_json::from_str::<Settings>(&text).map(Self::sanitized).unwrap_or_default()
@@ -557,7 +586,6 @@ impl Settings {
         let path = Self::path();
         let tmp = path.with_extension("json.tmp");
         std::fs::write(&tmp, serde_json::to_vec_pretty(self)?)?;
-        let _ = std::fs::rename(&path, path.with_extension("json.bak"));
         std::fs::rename(tmp, path)
     }
 

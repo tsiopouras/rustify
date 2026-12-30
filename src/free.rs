@@ -1275,8 +1275,8 @@ impl FreeLibrary {
     }
     pub fn load() -> Self {
         let path = Self::path();
-        let mut lib = match std::fs::read_to_string(&path) {
-            Ok(t) => serde_json::from_str(&t).unwrap_or_else(|e| {
+        let mut lib = match std::fs::read(&path) {
+            Ok(t) => serde_json::from_slice(&t).unwrap_or_else(|e| {
                 // Damaged: set it aside and use the newest backup, rather than starting empty
                 // and saving over what's left.
                 crate::report::log(format!("The library file is damaged ({e}); using the newest backup."));
@@ -1295,9 +1295,7 @@ impl FreeLibrary {
     pub fn save(&self) -> std::io::Result<()> {
         let path = Self::path();
         crate::backup::keep_today(&path);
-        let tmp = path.with_extension("json.tmp");
-        std::fs::write(&tmp, serde_json::to_vec_pretty(self).unwrap_or_default())?;
-        std::fs::rename(tmp, path)
+        crate::config::write_safely(&path, &serde_json::to_vec_pretty(self)?)
     }
     pub fn new_id() -> String {
         let mut b = [0u8; 6];

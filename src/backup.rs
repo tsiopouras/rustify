@@ -35,8 +35,7 @@ fn keep(library: &Path, dir: &Path, name: &str) {
     if to.exists() || read(library).is_none_or(|l| is_empty(&l)) || std::fs::create_dir_all(dir).is_err() {
         return;
     }
-    let part = to.with_extension("part");
-    if std::fs::copy(library, &part).and_then(|_| std::fs::rename(&part, &to)).is_err() {
+    if std::fs::read(library).and_then(|b| crate::config::write_safely(&to, &b)).is_err() {
         return;
     }
     let mut all = files(dir);

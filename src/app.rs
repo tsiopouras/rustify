@@ -566,7 +566,7 @@ pub struct App {
 impl App {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
         let mut s = Settings::load();
-        let token = auth::load_token();
+        let token = auth::restore_token();
         // The settings were lost but the sign-in wasn't: it knows which Spotify app it belongs to.
         if let Some(t) = token.as_ref().filter(|t| auth::valid_client_id(&t.client_id) && !auth::valid_client_id(&s.client_id)) {
             s.client_id = t.client_id.clone();
